@@ -6,6 +6,8 @@ import { OAuthTokenStore } from '../oauth-token-store.js';
 function utworzMagazyn() {
   const dane = new Map();
   const blokady = new Map();
+  const preflightSessions = new Map();
+  const preflightIds = new Map();
   let tokenyWlasciciela = null;
   let generacjaOAuth = null;
   let stanCutoveru = null;
@@ -18,6 +20,51 @@ function utworzMagazyn() {
       if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX')) {
         if (q.includes('OAUTH_CREDENTIALS')) tabelaTokenowUtworzona = true;
         return { toArray: () => [] };
+      }
+      if (q.startsWith('DELETE FROM MIGRATION_PREFLIGHT_IDS WHERE SESSION_ID IN')) {
+        const expired = [...preflightSessions.values()].filter((row) => row.expires_at_ms <= args[0]).map((row) => row.session_id);
+        for (const id of expired) for (const key of [...preflightIds.keys()]) if (key.startsWith(`${id}|`)) preflightIds.delete(key);
+        return { toArray: () => [] };
+      }
+      if (q.startsWith('DELETE FROM MIGRATION_PREFLIGHT_SESSIONS')) {
+        for (const [id, row] of preflightSessions) if (row.expires_at_ms <= args[0]) preflightSessions.delete(id);
+        return { toArray: () => [] };
+      }
+      if (q.startsWith('INSERT INTO MIGRATION_PREFLIGHT_SESSIONS')) {
+        const [session_id, broadcaster_id, created_at_ms, expires_at_ms, _links, _subs, links_complete, subscriptions_complete, counts_json] = args;
+        preflightSessions.set(session_id, { session_id, broadcaster_id, created_at_ms, expires_at_ms, links_cursor: null, subscriptions_cursor: null, links_complete, subscriptions_complete, counts_json });
+        return { toArray: () => [] };
+      }
+      if (q.startsWith('SELECT SESSION_ID, BROADCASTER_ID, EXPIRES_AT_MS, LINKS_CURSOR, SUBSCRIPTIONS_CURSOR, LINKS_COMPLETE, SUBSCRIPTIONS_COMPLETE, COUNTS_JSON FROM MIGRATION_PREFLIGHT_SESSIONS')) {
+        const [sessionId, broadcasterId, now] = args;
+        const row = preflightSessions.get(sessionId);
+        return { toArray: () => row && row.broadcaster_id === broadcasterId && row.expires_at_ms > now ? [{ ...row }] : [] };
+      }
+      if (q.startsWith('SELECT SOURCE_KEY FROM MIGRATION_PREFLIGHT_IDS')) {
+        const [sessionId, kind, value] = args;
+        const source_key = preflightIds.get(`${sessionId}|${kind}|${value}`);
+        return { toArray: () => source_key ? [{ source_key }] : [] };
+      }
+      if (q.startsWith('INSERT INTO MIGRATION_PREFLIGHT_IDS')) {
+        const [sessionId, kind, value, sourceKey] = args;
+        const key = `${sessionId}|${kind}|${value}`;
+        if (preflightIds.has(key)) throw new Error('UNIQUE constraint failed');
+        preflightIds.set(key, sourceKey);
+        return { toArray: () => [] };
+      }
+      if (q.startsWith('UPDATE MIGRATION_PREFLIGHT_SESSIONS')) {
+        const [cursor, complete, countsJson, sessionId, broadcasterId] = args;
+        const row = preflightSessions.get(sessionId);
+        if (!row || row.broadcaster_id !== broadcasterId) return { toArray: () => [] };
+        if (q.includes('SET LINKS_CURSOR')) {
+          row.links_cursor = cursor;
+          row.links_complete = complete;
+        } else {
+          row.subscriptions_cursor = cursor;
+          row.subscriptions_complete = complete;
+        }
+        row.counts_json = countsJson;
+        return { toArray: () => [{ session_id: sessionId }] };
       }
       if (q.startsWith('INSERT INTO OAUTH_GENERATION')) {
         if (q.includes('VALUES (1, 0)')) {
@@ -139,6 +186,8 @@ function utworzMagazyn() {
       transactionSync(fn) {
         const kopia = structuredClone([...dane.entries()]);
         const kopiaBlokad = structuredClone([...blokady.entries()]);
+        const kopiaPreflightSessions = structuredClone([...preflightSessions.entries()]);
+        const kopiaPreflightIds = structuredClone([...preflightIds.entries()]);
         const kopiaTokenow = structuredClone(tokenyWlasciciela);
         const kopiaGeneracjiOAuth = generacjaOAuth;
         const kopiaCutoveru = structuredClone(stanCutoveru);
@@ -148,6 +197,10 @@ function utworzMagazyn() {
           for (const [klucz, wartosc] of kopia) dane.set(klucz, wartosc);
           blokady.clear();
           for (const [klucz, wartosc] of kopiaBlokad) blokady.set(klucz, wartosc);
+          preflightSessions.clear();
+          for (const [klucz, wartosc] of kopiaPreflightSessions) preflightSessions.set(klucz, wartosc);
+          preflightIds.clear();
+          for (const [klucz, wartosc] of kopiaPreflightIds) preflightIds.set(klucz, wartosc);
           tokenyWlasciciela = kopiaTokenow;
           generacjaOAuth = kopiaGeneracjiOAuth;
           stanCutoveru = kopiaCutoveru;
@@ -168,6 +221,52 @@ const token = 'AbCdEfGhIjKlMnOpQrStUvWx';
 test('konstruktor tworzy tabelę trwałych tokenów właściciela', () => {
   const { czyTabelaTokenow } = utworzMagazyn();
   assert.equal(czyTabelaTokenow(), true);
+});
+
+test('globalny preflight wykrywa duplikaty ID pomiędzy stronami i agreguje raport', async () => {
+  const { magazyn } = utworzMagazyn();
+  const broadcasterId = '123456789';
+  const session = await magazyn.utworzPreflightMigracji({ broadcasterId });
+  assert.equal(session.complete, false);
+
+  const pierwsza = await magazyn.zapiszStronePreflightMigracji({
+    broadcasterId, sessionId: session.session_id, kind: 'links',
+    inputCursor: null, nextCursor: 'cursor-2', complete: false,
+    summary: { seen: 1, valid: 1, skipped: 0, errors: [] },
+    identifiers: [{
+      source_key: 'link:discord:12345678901234567',
+      discord_user_id: '12345678901234567', kick_user_id: '987654321',
+    }],
+  });
+  assert.equal(pierwsza.status, 'ok');
+
+  const druga = await magazyn.zapiszStronePreflightMigracji({
+    broadcasterId, sessionId: session.session_id, kind: 'links',
+    inputCursor: 'cursor-2', nextCursor: null, complete: true,
+    summary: { seen: 1, valid: 1, skipped: 0, errors: [] },
+    identifiers: [{
+      source_key: 'link:discord:12345678901234568',
+      discord_user_id: '12345678901234568', kick_user_id: '987654321',
+    }],
+  });
+  assert.equal(druga.status, 'ok');
+  assert.equal(druga.duplicates, 1);
+  assert.equal(druga.state.counts.links_seen, 2);
+  assert.equal(druga.state.counts.links_valid, 1);
+  assert.equal(druga.state.counts.links_skipped, 1);
+  assert.equal(druga.state.counts.links_duplicates, 1);
+  assert.equal(druga.state.counts.errors[0].reason, 'duplicate_kick_id');
+
+  const stale = await magazyn.zapiszStronePreflightMigracji({
+    broadcasterId, sessionId: session.session_id, kind: 'links',
+    inputCursor: 'cursor-2', nextCursor: null, complete: true,
+    summary: { seen: 1, valid: 1, skipped: 0, errors: [] },
+    identifiers: [],
+  });
+  assert.equal(stale.status, 'already_complete');
+  const state = await magazyn.pobierzPreflightMigracji({ broadcasterId, sessionId: session.session_id });
+  assert.equal(state.complete, true);
+  assert.equal(await magazyn.pobierzPreflightMigracji({ broadcasterId: '987654321', sessionId: session.session_id }), null);
 });
 
 test('token można zużyć dokładnie jeden raz', async () => {
