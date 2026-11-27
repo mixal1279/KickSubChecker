@@ -131,6 +131,7 @@ function wlaczD1(env, { uniqueConflict = false } = {}) {
           assert.equal(id, '123456789');
           return 'd1';
         },
+        async oznaczCutoverD1() { return true; },
       };
     }
     return poprzedniGetByName(nazwa);
