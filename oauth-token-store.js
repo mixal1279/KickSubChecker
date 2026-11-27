@@ -412,10 +412,13 @@ export class OAuthTokenStore extends DurableObject {
     };
     return this.ctx.storage.transactionSync(() => {
       this.sql.exec(
-        'DELETE FROM migration_preflight_ids WHERE session_id IN (SELECT session_id FROM migration_preflight_sessions WHERE expires_at_ms <= ?)',
-        now,
+        'DELETE FROM migration_preflight_ids WHERE session_id IN (SELECT session_id FROM migration_preflight_sessions WHERE expires_at_ms <= ? OR broadcaster_id = ?)',
+        now, broadcasterId,
       );
-      this.sql.exec('DELETE FROM migration_preflight_sessions WHERE expires_at_ms <= ?', now);
+      this.sql.exec(
+        'DELETE FROM migration_preflight_sessions WHERE expires_at_ms <= ? OR broadcaster_id = ?',
+        now, broadcasterId,
+      );
       this.sql.exec(
         'INSERT INTO migration_preflight_sessions (session_id, broadcaster_id, created_at_ms, expires_at_ms, links_cursor, subscriptions_cursor, links_complete, subscriptions_complete, counts_json) VALUES (?, ?, ?, ?, NULL, NULL, 0, 0, ?)',
         sessionId, broadcasterId, now, now + ttlMs, JSON.stringify(counts),
@@ -469,6 +472,10 @@ export class OAuthTokenStore extends DurableObject {
         throw new TypeError('Nieprawidłowy licznik strony preflightu.');
       }
     }
+    if (
+      summary.valid + summary.skipped !== summary.seen
+      || (kind === 'links' && identifiers.length !== summary.valid)
+    ) throw new TypeError('Niespójne liczniki strony preflightu.');
     return this.ctx.storage.transactionSync(() => {
       const wpis = this.sql.exec(
         'SELECT session_id, broadcaster_id, expires_at_ms, links_cursor, subscriptions_cursor, links_complete, subscriptions_complete, counts_json FROM migration_preflight_sessions WHERE session_id = ? AND broadcaster_id = ? AND expires_at_ms > ?',
