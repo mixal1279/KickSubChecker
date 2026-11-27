@@ -162,6 +162,8 @@ function wlaczD1(env, { uniqueConflict = false } = {}) {
     },
   };
   env.d1Operacje = operacje;
+  await env.SUBS_KV.put('config:broadcaster_id', '123456789');
+  await env.SUBS_KV.put('config:broadcaster_username', 'testchannel');
 }
 
 function request(path, method = 'GET') {
