@@ -469,7 +469,8 @@ test('dry-run wykrywa powtórzony Kick ID pomiędzy stronami i blokuje gotowoś�
     const discordId = String(23456789012345670n + BigInt(i));
     const kickId = i === 12 ? '3456700' : String(3456700n + BigInt(i));
     dane.set(`link:discord:${discordId}`, {
-      discord_id: discordId, kick_user_id: kickId, username: `testuser${i}`,
+      discord_id: discordId, kick_user_id: kickId,
+      username: i === 0 ? 'invalid username' : `testuser${i}`,
     });
   }
   const poprzedniFetch = globalThis.fetch;
@@ -486,10 +487,12 @@ test('dry-run wykrywa powtórzony Kick ID pomiędzy stronami i blokuje gotowoś�
     assert.equal(druga.status, 200);
     assert.equal(raport.complete, true);
     assert.equal(raport.links_seen, 13);
-    assert.equal(raport.links_valid, 12);
-    assert.equal(raport.links_skipped, 1);
+    assert.equal(raport.links_valid, 11);
+    assert.equal(raport.links_skipped, 2);
     assert.equal(raport.links_duplicates, 1);
     assert.equal(raport.cutover_ready, false);
+    assert.ok(raport.errors.some((error) =>
+      error.key === 'link:discord:23456789012345670' && error.reason === 'invalid_record'));
     assert.ok(raport.errors.some((error) =>
       error.key === 'link:discord:23456789012345682' && error.reason === 'duplicate_kick_id'));
     assert.deepEqual(zapisyKv, []);
