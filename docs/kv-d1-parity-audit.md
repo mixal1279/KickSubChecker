@@ -8,11 +8,11 @@ Zakres bezpieczeństwa: bez deployu produkcyjnego, bez zmiany `D1_ENABLED`, bez 
 
 ## Werdykt
 
-**Testy automatyczne są zielone, ale nie zatwierdzam jeszcze produkcyjnego cutoveru jako pełnej zgodności 1:1.**
+**Testy automatyczne są zielone. Użytkownik zaakceptował świadome rozszerzenia D1 i rezygnuje z osobnego stagingu z powodu braku dostępnej infrastruktury.**
 
-Wykryto i przetestowano kilka świadomych różnic między backendami. Najważniejsza z punktu widzenia użytkownika to obsługa historycznego nicku po zmianie nazwy: KV nadal może zwrócić rekord pod dawnym nickiem, a D1 przechowuje bieżący nick przy stabilnym Kick User ID. Różnica jest teraz jawnie pokryta testem, ale wymaga akceptacji produktu przed stwierdzeniem pełnej zgodności.
+Zaakceptowane decyzje: (1) D1 rozpoznaje bieżący nick i stabilny Kick User ID; historyczny nick nie jest aliasem, (2) limit gift subscriptions pozostaje 500 w D1 wobec 200 w KV, (3) unikalność kont jest egzekwowana po stabilnym Kick User ID. Te różnice są zamierzone, jawnie opisane i pokryte testami.
 
-Druga udokumentowana różnica to limit prezentów: KV przyjmuje 200 odbiorców, D1 500. D1 ma większy budżet operacji dzięki zapisom porcjowanym w batchach. Zachowano tę decyzję i dodano testy obu granic.
+Brak stagingu nie jest traktowany jako błąd implementacji ani powód do tworzenia fikcyjnej walidacji. Zwiększa jednak ryzyko wdrożenia, ponieważ nie ma osobnego testu end-to-end na wdrożonym Workerze z rzeczywistą konfiguracją środowiska. Lokalna/testowa D1 i syntetyczne webhooki nie dowodzą poprawności wszystkich ustawień Cloudflare produkcji.
 
 ## Macierz funkcjonalna
 
@@ -90,13 +90,13 @@ Nie dodano nowej migracji SQL. Nie zmieniono kodu komend bota Discord.
 
 ## Ograniczenia i decyzje przed cutoverem
 
-1. **Historyczne nicki:** trzeba zdecydować, czy po zmianie nicku stary nick ma nadal zwracać status subskrypcji tak jak w KV, czy D1 ma rozpoznawać wyłącznie bieżący nick i stabilny ID. Obecny D1 wybiera drugie zachowanie.
-2. **Limit giftów:** obecny D1 przyjmuje 500, KV 200. To udokumentowana różnica pojemności; dla ścisłej zgodności limit D1 należałoby obniżyć do 200.
-3. **Staging:** nie wykonano osobnego testu end-to-end na wdrożonym staging Workerze z dedykowanym kontem Kick. Nie jest to zastępowane testami lokalnymi.
-4. **Produkcja:** nie wykonano deployu, migracji danych, zmiany `D1_ENABLED`, zapisu do produkcyjnego KV/D1 ani rejestracji prawdziwych webhooków.
+1. **Historyczne nicki:** świadomie zaakceptowane. D1 rozpoznaje aktualny nick i stabilny Kick User ID; stary nick nie jest zachowywany jako alias.
+2. **Limit giftów:** świadomie zaakceptowany. D1 przyjmuje do 500 odbiorców; KV nadal ma limit 200.
+3. **Staging:** użytkownik nie ma możliwości uruchomienia osobnego stagingu. Nie wykonujemy testów na stagingu i nie udajemy, że testy lokalne są ich odpowiednikiem.
+4. **Produkcja:** nie wykonano deployu, migracji danych, zmiany `D1_ENABLED`, zapisu do produkcyjnego KV/D1 ani rejestracji prawdziwych webhooków. Te zakazy pozostają w mocy.
 
 ## Ocena gotowości
 
-**Automatyczna jakość kodu i testy: PASS. Produkcyjna migracja: NOT READY / wymaga decyzji.**
+**Automatyczna jakość kodu i testy: PASS. Zgodność funkcjonalna według zaakceptowanego zakresu: PASS. Staging: niedostępny. Produkcyjny cutover: wymaga osobnej, jawnej zgody użytkownika i ostrożnej procedury.**
 
-Nie oznaczam migracji jako w pełni zgodnej, dopóki nie zostaną zatwierdzone różnice w historycznych nickach i limicie giftów oraz nie zostanie wykonany kontrolowany test stagingowy. PR pozostaje otwarty i niescalony.
+Zaakceptowane różnice nie blokują już zgodności w uzgodnionym zakresie. Brak stagingu pozostaje jawnym ograniczeniem i ryzykiem operacyjnym, ale nie jest podstawą do twierdzenia, że testy stagingowe się odbyły. PR pozostaje otwarty i niescalony.
