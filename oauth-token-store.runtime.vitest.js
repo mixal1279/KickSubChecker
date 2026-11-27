@@ -19,6 +19,8 @@ describe("OAuthTokenStore — runtime workerd i SQLite", () => {
       "cutover_registry",
       "cutover_state",
       "kv_webhook_events",
+      "migration_preflight_ids",
+      "migration_preflight_sessions",
       "oauth_credentials",
       "oauth_generation",
       "oauth_locks",
@@ -26,6 +28,70 @@ describe("OAuthTokenStore — runtime workerd i SQLite", () => {
     ]);
     await expect(stub.pobierzTokeny()).resolves.toBeNull();
     await expect(stub.pobierzGlobalnyStanCutoveru()).resolves.toBeNull();
+  });
+
+  it("wykrywa duplikaty Discord/Kick ID między stronami i zachowuje globalny raport", async () => {
+    const stub = utworzStub("migration-preflight");
+    const broadcasterId = "123456789";
+    const session = await stub.utworzPreflightMigracji({ broadcasterId });
+    const pierwsza = await stub.zapiszStronePreflightMigracji({
+      broadcasterId, sessionId: session.session_id, kind: "links",
+      inputCursor: null, nextCursor: "page-2", complete: false,
+      summary: { seen: 1, valid: 1, skipped: 0, errors: [] },
+      identifiers: [{
+        source_key: "link:discord:12345678901234567",
+        discord_user_id: "12345678901234567", kick_user_id: "987654321",
+      }],
+    });
+    expect(pierwsza.status).toBe("ok");
+
+    const druga = await stub.zapiszStronePreflightMigracji({
+      broadcasterId, sessionId: session.session_id, kind: "links",
+      inputCursor: "page-2", nextCursor: null, complete: true,
+      summary: { seen: 1, valid: 1, skipped: 0, errors: [] },
+      identifiers: [{
+        source_key: "link:discord:12345678901234568",
+        discord_user_id: "12345678901234568", kick_user_id: "987654321",
+      }],
+    });
+    expect(druga.status).toBe("ok");
+    expect(druga.duplicates).toBe(1);
+    expect(druga.state.counts).toMatchObject({
+      links_seen: 2, links_valid: 1, links_skipped: 1, links_duplicates: 1,
+    });
+    expect(druga.state.counts.errors).toEqual([{
+      type: "link", key: "link:discord:12345678901234568", reason: "duplicate_kick_id",
+    }]);
+
+    await stub.zapiszStronePreflightMigracji({
+      broadcasterId, sessionId: session.session_id, kind: "subscriptions",
+      inputCursor: null, nextCursor: null, complete: true,
+      summary: { seen: 0, valid: 0, skipped: 0, errors: [] },
+      identifiers: [],
+    });
+    const finalState = await stub.pobierzPreflightMigracji({
+      broadcasterId, sessionId: session.session_id,
+    });
+    expect(finalState.complete).toBe(true);
+    expect(finalState.counts.links_duplicates).toBe(1);
+  });
+
+  it("odrzuca równoległą stronę preflightu ze starym kursorem", async () => {
+    const stub = utworzStub("migration-preflight-race");
+    const broadcasterId = "123456789";
+    const session = await stub.utworzPreflightMigracji({ broadcasterId });
+    const page = (kickId) => stub.zapiszStronePreflightMigracji({
+      broadcasterId, sessionId: session.session_id, kind: "links",
+      inputCursor: null, nextCursor: "next", complete: false,
+      summary: { seen: 1, valid: 1, skipped: 0, errors: [] },
+      identifiers: [{
+        source_key: `link:discord:${kickId.padStart(17, "1")}`,
+        discord_user_id: kickId.padStart(17, "1"), kick_user_id: kickId,
+      }],
+    });
+    const results = await Promise.all([page("987654321"), page("987654322")]);
+    expect(results.filter((result) => result.status === "ok")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "cursor_conflict")).toHaveLength(1);
   });
 
   it("wycofuje wszystkie zapisy transakcji po wyjątku", async () => {
