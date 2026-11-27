@@ -147,16 +147,63 @@ test('oznaczenie webhooka jako failed wymaga aktywnego tokena lease', async () =
   assert.match(db.wywolania[0].sql, /lease_token = NULL/);
 });
 
-test('duplikat webhooka nie jest ponownie przejmowany', async () => {
+test('duplikat webhooka bez widocznego rekordu nie jest uznawany za przetworzony', async () => {
   const db = utworzFakeD1({ zmiany: 0 });
   const repo = utworzRepozytoriumD1(db);
-  assert.equal(await repo.przejmijWebhook({
+  const przejecie = await repo.przejmijWebhook({
     broadcasterId: '12345',
     eventId: 'event-1',
     eventType: 'channel.subscription.new',
-  }), false);
+  });
+  assert.deepEqual(przejęcie, { status: 'processing' });
   assert.equal(db.wywolania.length, 2);
-  assert.match(db.wywolania[1].sql, /status = 'failed'/);
+  assert.match(db.wywolania[1].sql, /SELECT event_type, status/);
+});
+
+test('przetworzony webhook zwraca stan processed', async () => {
+  const db = utworzFakeD1({
+    zmiany: 0,
+    pierwszy: { event_type: 'channel.subscription.new', status: 'processed' },
+  });
+  const repo = utworzRepozytoriumD1(db);
+  const przejecie = await repo.przejmijWebhook({
+    broadcasterId: '12345',
+    eventId: 'event-processed',
+    eventType: 'channel.subscription.new',
+  });
+  assert.deepEqual(przejęcie, { status: 'processed' });
+  assert.equal(db.wywolania.length, 2);
+});
+
+test('aktywny webhook zwraca processing zamiast fałszywego potwierdzenia 200', async () => {
+  const db = utworzFakeD1({
+    zmiany: 0,
+    pierwszy: { event_type: 'channel.subscription.new', status: 'processing' },
+  });
+  const repo = utworzRepozytoriumD1(db);
+  const przejecie = await repo.przejmijWebhook({
+    broadcasterId: '12345',
+    eventId: 'event-processing',
+    eventType: 'channel.subscription.new',
+  });
+  assert.deepEqual(przejęcie, { status: 'processing' });
+  assert.equal(db.wywolania.length, 3);
+  assert.match(db.wywolania[2].sql, /event_type = \?/);
+});
+
+test('ponowne użycie ID webhooka dla innego typu zwraca conflict', async () => {
+  const db = utworzFakeD1({
+    zmiany: 0,
+    pierwszy: { event_type: 'channel.subscription.new', status: 'processed' },
+  });
+  const repo = utworzRepozytoriumD1(db);
+  const przejecie = await repo.przejmijWebhook({
+    broadcasterId: '12345',
+    eventId: 'event-conflict',
+    eventType: 'channel.subscription.renewal',
+  });
+  assert.deepEqual(przejęcie, { status: 'conflict' });
+  assert.equal(db.wywolania.length, 2);
 });
 
 test('wyszukiwanie subskrypcji po ID nie wymaga nicku', async () => {
