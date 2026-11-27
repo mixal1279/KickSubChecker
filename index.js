@@ -1090,6 +1090,9 @@ async function handleApi(request, env) {
           } catch {
             return json({ error: 'migration_state_invalid' }, 500);
           }
+          if (!zakonczoneLiczniki || typeof zakonczoneLiczniki !== 'object' || Array.isArray(zakonczoneLiczniki)) {
+            return json({ error: 'migration_state_invalid' }, 500);
+          }
           const nierozliczone = ['links_skipped', 'links_conflicts', 'subscriptions_skipped']
             .some((pole) => Number(zakonczoneLiczniki[pole] || 0) > 0)
             || (Array.isArray(zakonczoneLiczniki.errors) && zakonczoneLiczniki.errors.length > 0)
@@ -1141,6 +1144,11 @@ async function handleApi(request, env) {
             throw new Error(`Nieprawidłowy licznik migracji: ${pole}.`);
           }
         }
+        if (
+          (counts.errors !== undefined && (!Array.isArray(counts.errors) || counts.errors.length > 50))
+          || (counts.errors_truncated !== undefined && typeof counts.errors_truncated !== 'boolean')
+          || (counts.scan_blocked !== undefined && typeof counts.scan_blocked !== 'boolean')
+        ) throw new Error('Nieprawidłowy trwały raport błędów migracji.');
         // Po zablokowanym pełnym skanie kolejna próba zaczyna nowy przebieg od
         // początku. Markery D1 zachowują idempotencję już poprawnie zaimportowanych rekordów.
         if (counts.scan_blocked === true) {
@@ -1169,8 +1177,8 @@ async function handleApi(request, env) {
           if (raport.errors.length < 50) raport.errors.push({ type: typ, key, reason });
           else raport.errors_truncated = true;
         };
-        // Po zapisaniu końcowego checkpointu wznowienie ma wykonać wyłącznie finalizację.
-        // Nie wolno wracać do fazy links, bo ponowne liczenie stron podwoiłoby liczniki.
+        // Czysty checkpoint completed wymaga wyłącznie finalizacji. Jeśli zawiera błędy,
+        // poniższa gałąź wraca do pełnego skanu, aby nie zatwierdzić niekompletnych danych.
         if (stan.phase === 'completed') {
           const nierozliczone = raport.links_skipped > 0 || raport.links_conflicts > 0
             || raport.subscriptions_skipped > 0 || raport.errors.length > 0 || raport.errors_truncated;
