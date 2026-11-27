@@ -1361,7 +1361,7 @@ async function handleApi(request, env) {
           has_more: !zakonczone,
           processed_this_request: page.keys.length,
           ...raport,
-        });
+        }, zablokowane ? 409 : 200);
       } finally {
         await repo.zwolnijMigracje({
           broadcasterId: owner.user_id, leaseToken, teraz: Date.now(),
