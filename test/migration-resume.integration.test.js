@@ -330,6 +330,12 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
         discord_id: discordId, kick_user_id: '200000000', username: 'Widz0',
       });
     },
+    zmienDrugiLink() {
+      const discordId = '10000000000000001';
+      wpisy.set('link:discord:' + discordId, {
+        discord_id: discordId, kick_user_id: '299999999', username: 'Widz1',
+      });
+    },
     odczytRozpoczety, odblokujOdczyt: zwolnijOdczyt,
   };
 }
@@ -432,6 +438,7 @@ test('błędy z wcześniejszych stron blokują cutover i pozwalają wznowić po 
     assert.equal(srodowisko.konfiguracjaKv.has('config:d1_cutover_complete'), false);
 
     srodowisko.naprawPierwszyLink();
+    srodowisko.zmienDrugiLink();
     let odpowiedz;
     for (let i = 0; i < 5; i++) {
       odpowiedz = await worker.fetch(requestMigracji(), srodowisko.env);
@@ -443,6 +450,8 @@ test('błędy z wcześniejszych stron blokują cutover i pozwalają wznowić po 
     assert.equal(raportNaprawiony.links_conflicts, 0);
     assert.equal(raportNaprawiony.errors.length, 0);
     assert.equal(srodowisko.stan().status, 'completed');
+    assert.equal(srodowisko.rekordy.get(kanal + '|10000000000000001').kickId, '299999999',
+      'rescan musi uzgodnić poprawiony rekord nawet jeśli stary source_key ma już marker');
     assert.equal(srodowisko.konfiguracjaKv.get('config:d1_cutover_complete'), kanal);
     assert.deepEqual(srodowisko.pobierzLatch(), { broadcaster_id: kanal, backend: 'd1' });
   });
