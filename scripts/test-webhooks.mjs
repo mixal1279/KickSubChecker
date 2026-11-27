@@ -201,15 +201,6 @@ await expectStatus('Uszkodzony cache klucza — ponowne pobranie', {
 assert.equal(publicKeyFetches, fetchCountBeforeBadCache + 1);
 assert.equal(await env.SUBS_KV.get('kick:public_key'), publicKeyPem);
 
-const fetchCountBeforeOutage = publicKeyFetches;
-await env.SUBS_KV.delete('kick:public_key');
-endpointStatuses = [503, 503];
-await expectStatus('Niedostępne API klucza — bezpieczne odrzucenie', {
-  eventId: 'synthetic-key-endpoint-outage-0010',
-}, 401, 'Invalid signature or stale event');
-assert.equal(publicKeyFetches, fetchCountBeforeOutage + 2);
-endpointStatuses = [];
-
 const rotatedPair = await crypto.subtle.generateKey({
   name: 'RSASSA-PKCS1-v1_5',
   modulusLength: 2048,
@@ -219,17 +210,30 @@ const rotatedPair = await crypto.subtle.generateKey({
 const rotatedSpki = new Uint8Array(await crypto.subtle.exportKey('spki', rotatedPair.publicKey));
 let rotatedBinaryKey = '';
 for (const byte of rotatedSpki) rotatedBinaryKey += String.fromCharCode(byte);
-const rotatedPublicKeyPem = `-----BEGIN PUBLIC KEY-----\n${btoa(rotatedBinaryKey).match(/.{1,64}/g).join('\n')}\n-----END PUBLIC KEY-----`;
+const rotatedPublicKeyPem = `-----BEGIN PUBLIC KEY-----\\n${btoa(rotatedBinaryKey).match(/.{1,64}/g).join('\\n')}\\n-----END PUBLIC KEY-----`;
 activeKeyPair = rotatedPair;
 endpointPublicKeyPem = rotatedPublicKeyPem;
 const fetchCountBeforeRotation = publicKeyFetches;
-await expectStatus('Rotacja klucza — automatyczne odświeżenie cache', {
+await expectStatus('Rotacja klucza przy aktywnym cache — automatyczne odświeżenie', {
   eventId: 'synthetic-key-rotation-0011',
 }, 200, 'OK');
 assert.equal(publicKeyFetches, fetchCountBeforeRotation + 1);
 assert.equal(await env.SUBS_KV.get('kick:public_key'), rotatedPublicKeyPem);
 publicKeyPem = rotatedPublicKeyPem;
 
+const fetchCountBeforeOutage = publicKeyFetches;
+await env.SUBS_KV.delete('kick:public_key');
+await env.SUBS_KV.delete('kick:public_key:refresh_cooldown');
+endpointStatuses = [503, 503];
+await expectStatus('Niedostępne API klucza — bezpieczne odrzucenie', {
+  eventId: 'synthetic-key-endpoint-outage-0010',
+}, 401, 'Invalid signature or stale event');
+assert.equal(publicKeyFetches, fetchCountBeforeOutage + 2);
+endpointStatuses = [];
+await expectStatus('Odzyskanie po awarii API klucza', {
+  eventId: 'synthetic-key-endpoint-recovery-0012',
+}, 200, 'OK');
+assert.equal(await env.SUBS_KV.get('kick:public_key'), rotatedPublicKeyPem);
 
 const renewalExpiry = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString();
 await expectStatus('Odnowienie subskrypcji', {
