@@ -396,7 +396,8 @@ test('błędy z wcześniejszych stron blokują cutover i pozwalają wznowić po 
     assert.equal(raportDrugi.links_skipped, 1);
     assert.equal(raportDrugi.errors.length, 1, 'błąd z pierwszej strony musi przetrwać checkpoint');
 
-    await worker.fetch(requestMigracji(), srodowisko.env);
+    const przejscieDoSubskrypcji = await worker.fetch(requestMigracji(), srodowisko.env);
+    assert.equal(przejscieDoSubskrypcji.status, 200);
     const finalna = await worker.fetch(requestMigracji(), srodowisko.env);
     assert.equal(finalna.status, 409);
     const raportZablokowany = await finalna.json();
@@ -414,7 +415,7 @@ test('błędy z wcześniejszych stron blokują cutover i pozwalają wznowić po 
 
     srodowisko.naprawPierwszyLink();
     let odpowiedz;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       odpowiedz = await worker.fetch(requestMigracji(), srodowisko.env);
     }
     assert.equal(odpowiedz.status, 200);
