@@ -76,10 +76,16 @@ const env = {
     getByName(name) {
       if (name === `webhook-${broadcasterId}`) return coordinator;
       if (name === 'cutover-registry') {
-        return { async pobierzGlobalnyStanCutoveru() { return null; } };
+        return {
+          async pobierzGlobalnyStanCutoveru() { return null; },
+          async oznaczGlobalnyCutoverD1() { return true; },
+        };
       }
       if (name === `cutover-${broadcasterId}`) {
-        return { async pobierzStanCutoveru() { return null; } };
+        return {
+          async pobierzStanCutoveru() { return null; },
+          async oznaczCutoverD1() { return true; },
+        };
       }
       throw new Error(`Unexpected Durable Object: ${name}`);
     },
