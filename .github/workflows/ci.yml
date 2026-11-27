@@ -40,6 +40,8 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           D1_TEST_DATABASE_ID: ${{ secrets.D1_TEST_DATABASE_ID }}
         run: npm test
+      - name: Uruchom syntetyczne testy webhooków
+        run: npm run test:webhooks
       - name: Zainstaluj narzędzia testowe Durable Objects
         run: npm install --no-package-lock --no-audit --no-fund
       - name: Przygotuj tymczasowy lockfile do audytu
@@ -69,3 +71,5 @@ jobs:
         run: npm run check
       - name: Uruchom testy zgodności Node 18
         run: npm test
+      - name: Uruchom syntetyczne testy webhooków
+        run: npm run test:webhooks
