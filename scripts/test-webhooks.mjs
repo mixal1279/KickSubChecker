@@ -179,6 +179,7 @@ async function expectStatus(label, options, expectedStatus, expectedBody) {
   return response;
 }
 
+endpointStatuses = [503, 200];
 const newExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 await expectStatus('Nowa subskrypcja', {
   eventType: 'channel.subscription.new',
