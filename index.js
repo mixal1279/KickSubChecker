@@ -753,9 +753,9 @@ async function handleWebhook(request, env) {
     }
   }
 
-  if (await env.SUBS_KV.get(seenKey)) return text('Duplicate event', 200);
   const validExpiry = typeof payload?.expires_at === 'string' && Number.isFinite(Date.parse(payload.expires_at));
   const expiryIso = validExpiry ? new Date(payload.expires_at).toISOString() : null;
+  const subscriptions = [];
   if (eventType === 'channel.subscription.new' || eventType === 'channel.subscription.renewal') {
     const subscriber = payload?.subscriber;
     if (
@@ -766,27 +766,58 @@ async function handleWebhook(request, env) {
     ) {
       return text('Invalid subscription payload', 400);
     }
-    await saveSubscription(env, { username: subscriber.username, user_id: subscriber.user_id, expires_at: expiryIso, source: eventType });
+    subscriptions.push({ username: subscriber.username, user_id: subscriber.user_id, expires_at: expiryIso, source: eventType });
   } else if (eventType === 'channel.subscription.gifts') {
     const giftees = payload?.giftees;
     if (!Array.isArray(giftees) || !giftees.length || !validExpiry) return text('Invalid gifted subscription payload', 400);
     if (giftees.length > MAX_KV_GIFT_RECIPIENTS) {
       return text('Gift recipient limit exceeded for KV backend', 413);
     }
-    let zapisani = 0;
     for (const giftee of giftees) {
       if (
         typeof giftee?.username !== 'string'
         || !USERNAME_RE.test(giftee.username)
         || (giftee.user_id != null && !/^[0-9]{1,32}$/.test(String(giftee.user_id)))
       ) continue;
-      await saveSubscription(env, { username: giftee.username, user_id: giftee.user_id, expires_at: expiryIso, source: eventType });
-      zapisani++;
+      subscriptions.push({ username: giftee.username, user_id: giftee.user_id, expires_at: expiryIso, source: eventType });
     }
-    if (!zapisani) return text('Invalid gifted subscription recipients', 400);
+    if (!subscriptions.length) return text('Invalid gifted subscription recipients', 400);
   }
-  await env.SUBS_KV.put(seenKey, '1', { expirationTtl: 86400 });
-  return text('OK');
+
+  // KV nie zapewnia atomowego read-modify-write ani globalnej spójności.
+  // Deduplikację i lease dla backendu KV prowadzi więc silnie spójny Durable Object.
+  const koordynator = env.OAUTH_TOKENS?.getByName?.(`webhook-${broadcasterId}`);
+  if (!koordynator
+    || typeof koordynator.przejmijWebhookKV !== 'function'
+    || typeof koordynator.zakonczWebhookKV !== 'function'
+    || typeof koordynator.oznaczWebhookKVNieudany !== 'function') {
+    console.error('Brak obsługi koordynacji webhooków KV w Durable Object.');
+    return text('Webhook coordinator unavailable', 503, { 'Retry-After': '30' });
+  }
+
+  const przejecie = await koordynator.przejmijWebhookKV({ eventId: verification.id, eventType });
+  if (przejecie.status === 'processed') return text('Duplicate event', 200);
+  if (przejecie.status === 'processing') {
+    return text('Event is already processing', 503, { 'Retry-After': '5' });
+  }
+  if (przejecie.status !== 'acquired' || typeof przejecie.leaseToken !== 'string') {
+    return text('Webhook coordinator unavailable', 503, { 'Retry-After': '30' });
+  }
+
+  try {
+    for (const subscription of subscriptions) await saveSubscription(env, subscription);
+    const zakonczono = await koordynator.zakonczWebhookKV({
+      eventId: verification.id, leaseToken: przejecie.leaseToken,
+    });
+    if (!zakonczono) throw new Error('Utracono lease webhooka KV przed finalizacją.');
+    return text('OK');
+  } catch (error) {
+    await koordynator.oznaczWebhookKVNieudany({
+      eventId: verification.id, leaseToken: przejecie.leaseToken,
+    }).catch((markError) => console.error('Nie udało się oznaczyć webhooka KV jako failed:', markError.message));
+    console.error('Błąd przetwarzania webhooka KV:', error.message);
+    return text('Webhook processing failed', 500);
+  }
 }
 
 async function zapiszIndeksSubskrypcjiPoId(env, record) {
