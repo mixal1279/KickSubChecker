@@ -426,6 +426,22 @@ export function utworzRepozytoriumD1(db) {
           )
           ON CONFLICT DO NOTHING
         `).bind(kanal, discord, kick, nick, teraz, teraz, kanal, leaseToken),
+        // Gdy źródłowy rekord tego samego Discord ID został poprawiony, aktualizujemy
+        // jego Kick ID/nick tylko wtedy, gdy nowy Kick ID nie należy do innego konta.
+        db.prepare(`
+          UPDATE account_links SET kick_user_id = ?, kick_username = ?, updated_at_ms = ?
+          WHERE broadcaster_id = ? AND discord_user_id = ?
+            AND NOT EXISTS (
+              SELECT 1 FROM account_links AS other
+              WHERE other.broadcaster_id = ? AND other.kick_user_id = ?
+                AND other.discord_user_id != ?
+            )
+            AND EXISTS (
+              SELECT 1 FROM migration_runs
+              WHERE broadcaster_id = ? AND status = 'running' AND lease_token = ?
+                AND lease_expires_at_ms > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+            )
+        `).bind(kick, nick, teraz, kanal, discord, kanal, kick, discord, kanal, leaseToken),
         db.prepare(`
           INSERT OR IGNORE INTO migration_items (broadcaster_id, phase, source_key, imported_at_ms)
           SELECT ?, 'links', ?, ?
@@ -445,10 +461,14 @@ export function utworzRepozytoriumD1(db) {
             WHERE broadcaster_id = ? AND status = 'running' AND lease_token = ?
               AND lease_expires_at_ms > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
           ) THEN (
-            SELECT 1 FROM migration_items
-            WHERE broadcaster_id = ? AND phase = 'links' AND source_key = ? LIMIT 1
+            SELECT 1 FROM migration_items AS item
+            JOIN account_links AS link
+              ON link.broadcaster_id = item.broadcaster_id
+             AND link.discord_user_id = ? AND link.kick_user_id = ?
+            WHERE item.broadcaster_id = ? AND item.phase = 'links'
+              AND item.source_key = ? LIMIT 1
           ) ELSE -1 END AS imported
-        `).bind(kanal, leaseToken, kanal, sourceKey),
+        `).bind(kanal, leaseToken, discord, kick, kanal, sourceKey),
       ]);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Idempotentny import powiązania (operacja ${i + 1})`));
       const imported = Number(wyniki[2]?.results?.[0]?.imported ?? -1);
