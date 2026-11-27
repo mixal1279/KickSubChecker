@@ -45,6 +45,18 @@ test('repozytorium wymaga poprawnego bindingu D1', () => {
   assert.throws(() => utworzRepozytoriumD1(null), /binding D1/);
 });
 
+test('zapis kanału nie aktualizuje rekordu, gdy nazwa się nie zmieniła', async () => {
+  const db = utworzFakeD1({ zmiany: 0 });
+  const repo = utworzRepozytoriumD1(db);
+
+  await repo.zapiszKanal({ broadcasterId: '12345', username: 'TestChannel' });
+
+  assert.equal(db.wywolania.length, 1);
+  assert.match(db.wywolania[0].sql, /ON CONFLICT\(broadcaster_id\) DO UPDATE/);
+  assert.match(db.wywolania[0].sql, /WHERE channels\.broadcaster_username IS NOT excluded\.broadcaster_username/);
+  assert.deepEqual(db.wywolania[0].args.slice(0, 2), ['12345', 'TestChannel']);
+});
+
 test('łączenie kont jest wykonywane w jednej paczce D1', async () => {
   const db = utworzFakeD1();
   const repo = utworzRepozytoriumD1(db);
