@@ -107,7 +107,7 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
     },
     async batch(polecenia) {
       wywolania.push({ typ: 'batch', liczba: polecenia.length });
-      if (bladImportBatchRaz && polecenia.length === 3 && polecenia[0].sql.includes('INSERT INTO account_links')) {
+      if (bladImportBatchRaz && polecenia.length === 4 && polecenia[0].sql.includes('INSERT INTO account_links')) {
         bladImportBatchRaz = false;
         throw new Error('symulowana awaria D1 batch');
       }
@@ -133,7 +133,20 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
           const [broadcasterId, discordId, kickId, username, linkedAt, updatedAt, leaseBroadcaster, leaseToken] = polecenie.args;
           if (!leaseAktywny(leaseBroadcaster, leaseToken)) continue;
           const key = broadcasterId + '|' + discordId;
-          if (!rekordy.has(key)) rekordy.set(key, { kickId, username, linkedAt, updatedAt });
+          const conflict = [...rekordy.entries()].some(([otherKey, record]) => (
+            otherKey !== key && record.kickId === kickId
+          ));
+          if (!rekordy.has(key) && !conflict) rekordy.set(key, { kickId, username, linkedAt, updatedAt });
+        } else if (polecenie.sql.includes('UPDATE account_links SET kick_user_id')) {
+          const [kickId, username, updatedAt, broadcasterId, discordId, checkBroadcaster, checkKickId, checkDiscordId, leaseBroadcaster, leaseToken] = polecenie.args;
+          const key = checkBroadcaster + '|' + discordId;
+          const conflict = [...rekordy.entries()].some(([otherKey, record]) => (
+            otherKey !== key && otherKey.startsWith(checkBroadcaster + '|') && record.kickId === checkKickId
+          ));
+          const existing = rekordy.get(key);
+          if (existing && !conflict && leaseAktywny(leaseBroadcaster, leaseToken)) {
+            Object.assign(existing, { kickId, username, updatedAt });
+          }
         } else if (polecenie.sql.includes('INSERT OR IGNORE INTO migration_items') && polecenie.sql.includes("'links'")) {
           const [broadcasterId, sourceKey, importedAt, checkBroadcaster, discordId, kickId, leaseBroadcaster, leaseToken] = polecenie.args;
           const link = rekordy.get(checkBroadcaster + '|' + discordId);
@@ -156,7 +169,12 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
           const args = polecenie.args;
           const lease = leaseAktywny(args[0], args[1]);
           const phase = polecenie.sql.includes("phase = 'links'") ? 'links' : 'subscriptions';
-          wynik.results = [{ imported: lease && markery.has(phase + '|' + args[3]) ? 1 : (lease ? 0 : -1) }];
+          const sourceKey = phase === 'links' ? args[5] : args[3];
+          const linkMatches = phase !== 'links'
+            || rekordy.get(args[4] + '|' + args[2])?.kickId === args[3];
+          wynik.results = [{
+            imported: lease && markery.has(phase + '|' + sourceKey) && linkMatches ? 1 : (lease ? 0 : -1),
+          }];
         }
         return wynik;
       });
