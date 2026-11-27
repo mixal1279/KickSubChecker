@@ -336,7 +336,7 @@ export class OAuthTokenStore extends DurableObject {
        SET status = 'processed', lease_token = NULL, lease_expires_at_ms = NULL,
          expires_at_ms = ?
        WHERE event_id = ? AND status = 'processing' AND lease_token = ?
-         AND lease_expires_at_ms > ?`,
+         AND lease_expires_at_ms > ? RETURNING event_id`,
       Date.now() + 30 * 24 * 60 * 60 * 1000, eventId, leaseToken, Date.now(),
     ).toArray().length === 1);
   }
@@ -348,7 +348,7 @@ export class OAuthTokenStore extends DurableObject {
       `UPDATE kv_webhook_events
        SET status = 'failed', lease_token = NULL, lease_expires_at_ms = NULL
        WHERE event_id = ? AND status = 'processing' AND lease_token = ?
-         AND lease_expires_at_ms > ?`,
+         AND lease_expires_at_ms > ? RETURNING event_id`,
       eventId, leaseToken, Date.now(),
     ).toArray().length === 1);
   }
