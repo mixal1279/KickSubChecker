@@ -127,6 +127,7 @@ function utworzKvFixture(broadcasterId, teraz) {
 
   return {
     zapisy,
+    set(key, value) { dane.set(key, value); },
     async get(key, type) {
       const value = dane.get(key);
       if (value === undefined) return null;
@@ -268,16 +269,45 @@ test('pełny handler migracji używa KV fixture i rzeczywistej testowej D1', { s
     assert.equal(db.calls, zapytaniaPrzedDryRun);
     assert.deepEqual(kv.zapisy, []);
 
+    const linkDiscordId = String(BigInt(broadcasterId) + 100n);
+    const linkKickId = String(BigInt(broadcasterId) + 200n);
+    kv.set(`link:discord:${linkDiscordId}`, {
+      discord_id: linkDiscordId, kick_user_id: 'invalid-kick-id', username: 'subuser0',
+    });
+
     const pierwszaStrona = await worker.fetch(requestMigracji(false), env);
     assert.equal(pierwszaStrona.status, 200);
     const raportLinkow = await pierwszaStrona.json();
     assert.equal(raportLinkow.phase, 'subscriptions');
     assert.equal(raportLinkow.has_more, true);
-    assert.equal(raportLinkow.links_imported, 2);
+    assert.equal(raportLinkow.links_imported, 1);
+    assert.equal(raportLinkow.links_skipped, 1);
 
     const drugaStrona = await worker.fetch(requestMigracji(false), env);
-    assert.equal(drugaStrona.status, 200);
-    const raportSubskrypcji = await drugaStrona.json();
+    assert.equal(drugaStrona.status, 409);
+    const raportZablokowany = await drugaStrona.json();
+    assert.equal(raportZablokowany.complete, false);
+    assert.equal(raportZablokowany.blocked, true);
+    assert.equal(raportZablokowany.links_skipped, 1);
+    assert.equal(raportZablokowany.errors.length, 1);
+    assert.equal(stanCutoveru, null);
+    assert.equal(stanGlobalnyCutoveru, null);
+    assert.equal(await kv.get('config:d1_cutover_complete'), null);
+    const stanPoBlokadzie = await db.prepare(
+      'SELECT status, phase FROM migration_runs WHERE broadcaster_id = ?',
+    ).bind(broadcasterId).first();
+    assert.deepEqual(stanPoBlokadzie, { status: 'running', phase: 'links' });
+
+    kv.set(`link:discord:${linkDiscordId}`, {
+      discord_id: linkDiscordId, kick_user_id: linkKickId, username: 'subuser0',
+    });
+    const wznowioneLinki = await worker.fetch(requestMigracji(false), env);
+    assert.equal(wznowioneLinki.status, 200);
+    assert.equal((await wznowioneLinki.json()).links_imported, 2);
+
+    const wznowioneSubskrypcje = await worker.fetch(requestMigracji(false), env);
+    assert.equal(wznowioneSubskrypcje.status, 200);
+    const raportSubskrypcji = await wznowioneSubskrypcje.json();
     assert.equal(raportSubskrypcji.complete, true);
     assert.equal(raportSubskrypcji.phase, 'completed');
     assert.equal(raportSubskrypcji.links_imported, 2);
