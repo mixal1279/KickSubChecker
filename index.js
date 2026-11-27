@@ -1084,6 +1084,24 @@ async function handleApi(request, env) {
       if (!przejeto) {
         const stan = await repo.pobierzStanMigracji({ broadcasterId: owner.user_id });
         if (stan?.status === 'completed') {
+          let zakonczoneLiczniki = {};
+          try {
+            zakonczoneLiczniki = JSON.parse(stan.counts_json || '{}');
+          } catch {
+            return json({ error: 'migration_state_invalid' }, 500);
+          }
+          const nierozliczone = ['links_skipped', 'links_conflicts', 'subscriptions_skipped']
+            .some((pole) => Number(zakonczoneLiczniki[pole] || 0) > 0)
+            || (Array.isArray(zakonczoneLiczniki.errors) && zakonczoneLiczniki.errors.length > 0)
+            || zakonczoneLiczniki.errors_truncated === true;
+          if (nierozliczone) {
+            return json({
+              error: 'migration_incomplete_requires_repair',
+              complete: false,
+              blocked: true,
+              counts: zakonczoneLiczniki,
+            }, 409);
+          }
           await oznaczWymaganyBackendD1(env, owner.user_id);
           return json({ success: true, already_completed: true, broadcaster_id: owner.user_id });
         }
@@ -1123,6 +1141,15 @@ async function handleApi(request, env) {
             throw new Error(`Nieprawidłowy licznik migracji: ${pole}.`);
           }
         }
+        // Po zablokowanym pełnym skanie kolejna próba zaczyna nowy przebieg od
+        // początku. Markery D1 zachowują idempotencję już poprawnie zaimportowanych rekordów.
+        if (counts.scan_blocked === true) {
+          counts = {
+            links_seen: 0, links_valid: 0, links_imported: 0, links_skipped: 0, links_conflicts: 0,
+            subscriptions_seen: 0, subscriptions_valid: 0, subscriptions_imported: 0, subscriptions_skipped: 0,
+            errors: [], errors_truncated: false,
+          };
+        }
         const raport = {
           dry_run: false, broadcaster_id: owner.user_id,
           links_seen: counts.links_seen ?? 0,
@@ -1134,14 +1161,34 @@ async function handleApi(request, env) {
           subscriptions_valid: counts.subscriptions_valid ?? 0,
           subscriptions_imported: counts.subscriptions_imported ?? 0,
           subscriptions_skipped: counts.subscriptions_skipped ?? 0,
-          errors: [],
+          errors: Array.isArray(counts.errors) ? [...counts.errors] : [],
+          errors_truncated: counts.errors_truncated === true,
         };
+        if (raport.errors.length > 50) throw new Error('Nieprawidłowy raport błędów migracji.');
         const dodajBlad = (typ, key, reason) => {
           if (raport.errors.length < 50) raport.errors.push({ type: typ, key, reason });
+          else raport.errors_truncated = true;
         };
         // Po zapisaniu końcowego checkpointu wznowienie ma wykonać wyłącznie finalizację.
         // Nie wolno wracać do fazy links, bo ponowne liczenie stron podwoiłoby liczniki.
         if (stan.phase === 'completed') {
+          const nierozliczone = raport.links_skipped > 0 || raport.links_conflicts > 0
+            || raport.subscriptions_skipped > 0 || raport.errors.length > 0 || raport.errors_truncated;
+          if (nierozliczone) {
+            const zapisano = await repo.zapiszPostepMigracji({
+              broadcasterId: owner.user_id, leaseToken, phase: 'links', cursor: null,
+              counts: {
+                ...counts, scan_blocked: true,
+                errors: raport.errors, errors_truncated: raport.errors_truncated,
+              },
+              teraz: Date.now(), leaseMs: 240_000,
+            });
+            if (!zapisano) return json({ error: 'migration_lease_lost' }, 409);
+            return json({
+              success: false, complete: false, blocked: true, needs_rescan: true,
+              phase: 'links', has_more: false, processed_this_request: 0, ...raport,
+            }, 409);
+          }
           const trwaleZaimportowane = await repo.policzElementyMigracji({ broadcasterId: owner.user_id });
           const oczekiwaneLinki = raport.links_valid - raport.links_conflicts;
           if (
@@ -1265,7 +1312,10 @@ async function handleApi(request, env) {
           nextCursor = null;
         }
         const zakonczone = phase === 'subscriptions' && page.list_complete;
-        if (zakonczone) {
+        const nierozliczone = raport.links_skipped > 0 || raport.links_conflicts > 0
+          || raport.subscriptions_skipped > 0 || raport.errors.length > 0 || raport.errors_truncated;
+        const zablokowane = zakonczone && nierozliczone;
+        if (zakonczone && !zablokowane) {
           const trwaleZaimportowane = await repo.policzElementyMigracji({ broadcasterId: owner.user_id });
           const oczekiwaneLinki = raport.links_valid - raport.links_conflicts;
           if (
@@ -1280,8 +1330,8 @@ async function handleApi(request, env) {
         }
         const zapisano = await repo.zapiszPostepMigracji({
           broadcasterId: owner.user_id, leaseToken,
-          phase: zakonczone ? 'completed' : nextPhase,
-          cursor: nextCursor,
+          phase: zablokowane ? 'links' : (zakonczone ? 'completed' : nextPhase),
+          cursor: zablokowane ? null : nextCursor,
           counts: {
             links_seen: raport.links_seen, links_valid: raport.links_valid,
             links_imported: raport.links_imported, links_skipped: raport.links_skipped,
@@ -1290,11 +1340,14 @@ async function handleApi(request, env) {
             subscriptions_valid: raport.subscriptions_valid,
             subscriptions_imported: raport.subscriptions_imported,
             subscriptions_skipped: raport.subscriptions_skipped,
+            errors: raport.errors,
+            errors_truncated: raport.errors_truncated,
+            scan_blocked: zablokowane,
           },
           teraz: Date.now(), leaseMs: 240_000,
         });
         if (!zapisano) return json({ error: 'migration_lease_lost' }, 409);
-        if (zakonczone) {
+        if (zakonczone && !zablokowane) {
           const zakonczono = await repo.zakonczMigracje({
             broadcasterId: owner.user_id, leaseToken, teraz: Date.now(),
           });
@@ -1302,8 +1355,9 @@ async function handleApi(request, env) {
           await oznaczWymaganyBackendD1(env, owner.user_id);
         }
         return json({
-          success: true, complete: zakonczone,
-          phase: zakonczone ? 'completed' : nextPhase,
+          success: true, complete: zakonczone && !zablokowane,
+          blocked: zablokowane, needs_rescan: zablokowane,
+          phase: zablokowane ? 'links' : (zakonczone ? 'completed' : nextPhase),
           has_more: !zakonczone,
           processed_this_request: page.keys.length,
           ...raport,
