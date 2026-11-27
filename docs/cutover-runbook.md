@@ -41,18 +41,24 @@ Plikiem bazowym jest `wrangler.toml`. Zawiera on konfigurację produkcyjnych zas
 
 Nie kopiować identyfikatorów zasobów z przykładowej konfiguracji stagingowej do produkcji ani odwrotnie. Użytkownik nie ma dostępnego stagingu i nie będzie go uruchamiał; nie planujemy ani nie wykonujemy testu stagingowego. To jawne ryzyko operacyjne, a nie coś, co wolno zastąpić twierdzeniem, że testy lokalne są stagingiem.
 
-## 3. Dry-run migratora
+## 3. Globalny dry-run / preflight migratora
 
-Dry-run jest tylko odczytowy względem KV i D1. Wykonuje jednak autoryzowane zapytanie odczytowe do Kick w celu potwierdzenia tożsamości właściciela. Wymaga ważnego access tokena — jeśli token jest nieważny, zatrzymać się i nie przechodzić do importu.
+Preflight należy wykonać **po włączeniu freeze** i po odczekaniu na zakończenie żądań rozpoczętych przed freeze. Endpoint odrzuca preflight bez `MIGRATION_WRITE_FREEZE=true`. Freeze musi pozostać aktywny bez przerwy przez cały skan i import.
 
-Endpoint: `POST /api/admin/migrate-kv`. Domyślna wartość to `dry_run=true`; używać wyłącznie `ADMIN_API_SECRET`.
+Dry-run:
+- wykonuje autoryzowane zapytanie GET do Kick w celu potwierdzenia tożsamości właściciela;
+- wymaga ważnego access tokena i nie odświeża tokena w trybie dry-run;
+- nie wykonuje zapytań D1 ani zapisów KV;
+- zapisuje tymczasowe identyfikatory, kursory, liczniki i błędy w SQLite Durable Object `OAuthTokenStore`, aby wykrywać duplikaty globalnie;
+- przetwarza maksymalnie 12 powiązań i 12 subskrypcji na jedno żądanie.
 
-Dry-run jest stronicowany:
-- jedna strona sprawdza maksymalnie 12 powiązań i 12 subskrypcji;
-- kontynuować, przekazując zwrócone `links_cursor` i `subscriptions_cursor`;
-- gdy dana część jest ukończona, przekazać odpowiednio `links_done=true` lub `subscriptions_done=true`;
-- kontynuować aż `links_complete=true` i `subscriptions_complete=true` (oraz brak kolejnej strony);
-- zapisać każdy raport i zsumować liczniki z kolejnych stron.
+### Protokół sesji
+
+1. Pierwsze wywołanie tworzy sesję i zwraca `preflight_id`.
+2. Każde następne wywołanie musi przekazać ten sam `preflight_id`. Worker sam zarządza kursorami KV — nie przekazywać ręcznie `links_cursor`, `subscriptions_cursor` ani flag `*_done`.
+3. Powtarzać wywołanie aż `complete=true`. Każda odpowiedź zawiera liczniki i błędy z całej sesji, nie tylko z bieżącej strony.
+4. Sesja wygasa po 24 godzinach. Rozpoczęcie nowej sesji dla tego samego kanału unieważnia poprzednią. Po wygaśnięciu lub utracie sesji rozpocząć pełny skan od nowa, nadal pod freeze.
+5. Jeżeli równoległe żądanie zużyje stronę wcześniej, żądanie ze starym kursorem otrzyma konflikt i nie podwoi liczników.
 
 Przykładowe wywołanie pierwszej strony (nie uruchomiono go):
 
@@ -61,20 +67,20 @@ curl --fail-with-body -X POST "$WORKER_URL/api/admin/migrate-kv?dry_run=true" \
   -H "Authorization: Bearer $ADMIN_API_SECRET"
 ```
 
-Przy kolejnych stronach dodać wyłącznie cursory i flagi zwrócone przez poprzednią odpowiedź. Nie wymyślać ani nie modyfikować cursorów ręcznie.
+Przykładowe kontynuowanie sesji (wartość placeholdera zastąpić dokładnym `preflight_id` z odpowiedzi):
 
-Ważne ograniczenia raportu: kontrola duplikatów dry-run ma zakres bieżącej strony (`duplicate_check_scope=current_page`), a tablica `errors` obejmuje tylko bieżące żądanie. Nie jest to globalny dowód braku konfliktów ani kompletny raport błędów z całego skanu. Ograniczenia UNIQUE mogą wykryć konflikt dopiero podczas importu. **Wykonaj pełny dry-run ponownie po włączeniu freeze i odczekaniu na zakończenie wcześniejszych żądań.** Tylko ten drugi przebieg opisuje zamrożony zbiór danych, który będzie importowany.
+```bash
+curl --fail-with-body -X POST "$WORKER_URL/api/admin/migrate-kv?dry_run=true&preflight_id=$PREFLIGHT_ID" \
+  -H "Authorization: Bearer $ADMIN_API_SECRET"
+```
 
-**Warunki akceptacji dry-run:**
-- [ ] broadcaster ID jest zgodny;
-- [ ] wszystkie strony obu zbiorów zostały sprawdzone;
-- [ ] brak błędów walidacji;
-- [ ] wszystkie rekordy niepoprawne, pominięte i konfliktowe mają wyjaśnioną przyczynę;
-- [ ] liczby rekordów są wiarygodne i zapisane w protokole;
-- [ ] brak prób automatycznego przypisania ID na podstawie niejednoznacznego nicku;
-- [ ] token właściciela ma wystarczający zapas ważności na planowane okno operacyjne.
+**Warunek przejścia dalej:** ostatnia odpowiedź musi mieć `complete=true` oraz `cutover_ready=true`. To drugie oznacza jednocześnie:
+- `links_skipped=0` i `links_duplicates=0`;
+- `subscriptions_skipped=0`;
+- `errors=[]` i `errors_truncated=false`;
+- pełne sprawdzenie obu prefiksów KV.
 
-Jeśli dry-run wykryje konflikt, nie próbować „naprawiać” go przez ręczne zmiany produkcyjnego KV/D1. Zatrzymać się i przygotować osobną, zatwierdzoną korektę.
+Każdy błąd, skip, duplikat, truncation, niekompletna strona lub konflikt sesji oznacza **NO-GO**. Nie naprawiać rekordów przez ręczne zmiany produkcyjnego D1. Jeśli źródło KV wymaga korekty, przerwać i uzyskać osobną zgodę na zatwierdzoną naprawę. Po korekcie rozpocząć nowy pełny preflight.
 
 ## 4. Freeze i import — procedura przyszła, wymaga osobnej zgody
 
@@ -84,10 +90,10 @@ Poniższe kroki są instrukcją na przyszłość. **Nie zostały wykonane.** Sam
 2. Włączyć `MIGRATION_WRITE_FREEZE=true` i wdrożyć konfigurację freeze. Freeze blokuje webhooki, callbacki OAuth, tworzenie nowych linków i rejestrację eventów kodem 503; odczyty mogą pozostać dostępne.
 3. Odczekać co najmniej 2 minuty od wdrożenia freeze, aby zakończyły się żądania rozpoczęte na poprzedniej wersji. Nie skracać tego czasu.
 4. Utrzymać freeze przez cały import. Import wymaga `MIGRATION_WRITE_FREEZE=true`; endpoint odrzuca import bez aktywnego freeze.
-5. Po freeze i odczekaniu ponownie wykonać **pełny dry-run wszystkich stron**. Zsumować liczniki z odpowiedzi i zachować raport każdej strony. Nie zdejmować freeze między stronami.
-6. **P1 jest naprawiony i ma zielone CI. Produkcyjny cutover nadal ma status NO-GO do czasu jawnego zaakceptowania pozostałych ograniczeń dry-run i osobnej zgody użytkownika.** Migrator nie może zapisać `phase=completed`, zakończyć `migration_runs` ani ustawić latcha, jeśli `links_skipped`, `links_conflicts`, `subscriptions_skipped` lub utrwalone błędy są niezerowe.
+5. Po freeze i odczekaniu wykonać **pełny globalny preflight** zgodnie z sekcją 3. Zachować `preflight_id` i kontynuować wszystkie strony z tym samym ID. Ostatnia odpowiedź musi mieć `complete=true` oraz `cutover_ready=true`.
+6. **P1 i P2 są naprawione i mają zielone CI. Produkcyjny cutover nadal ma status NO-GO do czasu osobnej, jawnej zgody użytkownika.** Migrator nie może zapisać `phase=completed`, zakończyć `migration_runs` ani ustawić latcha, jeśli `links_skipped`, `links_conflicts`, `subscriptions_skipped` lub utrwalone błędy są niezerowe.
 7. Gdy pełny skan wykryje problem, endpoint zwraca HTTP 409 z `blocked=true` i `needs_rescan=true`, zapisuje raport błędów w `counts_json` (maksymalnie 50 szczegółów; `errors_truncated=true` także blokuje cutover), wraca do początku fazy `links` i zachowuje istniejące markery idempotencji. Po poprawie źródeł w KV ponawianie endpointu rozpoczyna pełny rescan. Nie kasować markerów ani nie naprawiać ręcznie D1.
-8. Dry-run nadal wykrywa duplikaty tylko w bieżącej stronie, a szczegóły błędów i liczniki są stronicowane. Nie traktować ostatniej odpowiedzi jako globalnego dowodu braku duplikatów ani błędów. Zachować i agregować raporty wszystkich stron. UNIQUE w D1 wykrywa konflikty podczas importu, a migrator blokuje wtedy cutover.
+8. Globalny preflight wykrywa duplikaty Discord/Kick ID między wszystkimi stronami i zachowuje globalne liczniki oraz błędy w SQLite Durable Object. Nie rozpoczynać importu, jeśli `cutover_ready` nie jest równe `true`. Import niezależnie egzekwuje UNIQUE w D1 i blokuje finalizację przy konflikcie.
 9. Dopiero po zielonym CI dla dokładnego SHA, zamknięciu lub zaakceptowaniu pozostałych ograniczeń audytu i osobnej zgodzie użytkownika można uruchamiać `POST /api/admin/migrate-kv?dry_run=false` z `ADMIN_API_SECRET`. Jedno żądanie przetwarza ograniczoną porcję (maksymalnie 16 kluczy KV). Powtarzać wywołanie bez cursorów dry-run, aż odpowiedź zwróci `complete=true` i wszystkie liczniki pominięć/konfliktów będą równe zero.
 10. Zachować pełne odpowiedzi, checkpointy, liczniki, konflikty i błędy. Nie resetować `migration_runs` ani `migration_items` ręcznie.
 11. Po ukończeniu importu migrator powinien weryfikować liczbę trwałych markerów i dane docelowe, a następnie zapisać nieodwracalny latch D1 w SQLite Durable Object oraz globalny rejestr instalacji. Dopiero potem zapisuje pomocniczy marker KV.
@@ -170,8 +176,8 @@ Wypełnić dopiero podczas przyszłej, jawnie zatwierdzonej operacji:
 
 - PR #1: otwarty, niescalony.
 - HEAD: aktualny tip gałęzi PR #1; sprawdzać dokładny SHA bezpośrednio w PR przed dalszym działaniem.
-- Ostatni pełny CI dla kodowego SHA `ae37cf93e112afa648b401e92cdccc73ec396a95`: [run 46077111467](https://github.com/mixal1279/KickSubChecker/actions/runs/46077111467) — PASS na Node 24 i Node 18.17, syntetyczne webhooki PASS, workerd PASS, `npm audit` 0 podatności. Późniejsze commity w tej serii zmieniają wyłącznie dokumentację.
-- P1: poprawka kodu i regresje zweryfikowane zielonym CI; nie ma zgody na produkcyjny cutover.
+- Ostatni pełny CI dla kodowego SHA `40927d9fe18958c8c6cce0467b41228a0527f194`: [run 46078748258](https://github.com/mixal1279/KickSubChecker/actions/runs/46078748258) — Node 24: 190/190, Node 18.17: 188 passed, 2 skipped, 0 failed, syntetyczne webhooki PASS, workerd 21/21, `npm audit` 0 podatności.
+- P1 i P2: poprawki kodu i regresje zweryfikowane zielonym CI; nie ma zgody na produkcyjny cutover.
 - Staging: niedostępny i nieuruchamiany.
 - Produkcyjny deploy / migracja / zmiana `D1_ENABLED`: niewykonane.
 - Prawdziwe operacje webhooków Kick: niewykonane.
