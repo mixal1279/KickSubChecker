@@ -121,12 +121,13 @@ test('pobieranie roli jest ograniczone do kanału i serwera', async () => {
 test('nowy webhook otrzymuje unikalny lease fencing token', async () => {
   const db = utworzFakeD1();
   const repo = utworzRepozytoriumD1(db);
-  const lease = await repo.przejmijWebhook({
+  const przejecie = await repo.przejmijWebhook({
     broadcasterId: '12345',
     eventId: 'event-lease-1',
     eventType: 'channel.subscription.new',
   });
-  assert.match(lease, /^[0-9a-f-]{36}$/i);
+  assert.equal(przejecie.status, 'acquired');
+  assert.match(przejecie.leaseToken, /^[0-9a-f-]{36}$/i);
   assert.equal(db.wywolania.length, 1);
   assert.match(db.wywolania[0].sql, /lease_token/);
   assert.match(db.wywolania[0].sql, /lease_expires_at_ms/);
