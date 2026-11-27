@@ -1,64 +1,102 @@
-# Audyt zgodności KV ↔ D1 — faza 1
+# Audyt zgodności KV ↔ D1 — raport fazy 2
 
 Data: 2026-11-27  
-Zakres: statyczny przegląd gałęzi `feature/kicksubchecker-v2-backend`, HEAD `b521d0078595de31a45d35872ee950c025f3cade`.  
-Status: audyt w toku; bez wdrożeń, migracji danych i zmian zasobów Cloudflare.
+Audytowany kod i testy: `3b67dab333d5507a600e7a13d94c1d68c110ab2c`  
+Gałąź: `feature/kicksubchecker-v2-backend`  
+PR: [#1](https://github.com/mixal1279/KickSubChecker/pull/1) — otwarty, niescalony.  
+Zakres bezpieczeństwa: bez deployu produkcyjnego, bez zmiany `D1_ENABLED`, bez migracji produkcyjnych danych i bez prawdziwych webhooków Kick.
 
-## Cel
+## Werdykt
 
-Przejście z KV na D1 ma zmienić warstwę trwałego przechowywania, a nie kontrakt aplikacji. Endpointy Workera, odpowiedzi API, komendy bota, OAuth i integracja Kick powinny zachować dotychczasowe zachowanie, poza celowymi poprawkami bezpieczeństwa i spójności opisanymi poniżej.
+**Testy automatyczne są zielone, ale nie zatwierdzam jeszcze produkcyjnego cutoveru jako pełnej zgodności 1:1.**
 
-## Mapa odpowiedzialności
+Wykryto i przetestowano kilka świadomych różnic między backendami. Najważniejsza z punktu widzenia użytkownika to obsługa historycznego nicku po zmianie nazwy: KV nadal może zwrócić rekord pod dawnym nickiem, a D1 przechowuje bieżący nick przy stabilnym Kick User ID. Różnica jest teraz jawnie pokryta testem, ale wymaga akceptacji produktu przed stwierdzeniem pełnej zgodności.
 
-| Obszar | KV | D1 / inne trwałe magazyny | Ocena |
+Druga udokumentowana różnica to limit prezentów: KV przyjmuje 200 odbiorców, D1 500. D1 ma większy budżet operacji dzięki zapisom porcjowanym w batchach. Zachowano tę decyzję i dodano testy obu granic.
+
+## Macierz funkcjonalna
+
+| Obszar | KV | D1 | Ocena / różnica |
 |---|---|---|---|
-| Powiązania Discord ↔ Kick | `link:discord:` i `link:kick:` | `account_links` | D1 jest ścieżką odczytu/zapisu po `D1_ENABLED=true`; unikalność opiera się na stabilnym Kick User ID. |
-| Subskrypcje | `sub:<nick>` i indeks `sub:user_id:<id>` | `subscriptions` | D1 jest ścieżką odczytu/zapisu; rekordy są kluczowane po Kick User ID, a bez ID po nicku. |
-| Deduplikacja webhooków | Durable Object koordynuje eventy KV | `webhook_events` w D1 z lease i fencing tokenem | Obie ścieżki mają osobne mechanizmy; D1 nie powinno potwierdzać aktywnego duplikatu HTTP 200. |
-| OAuth state i jednorazowe linki | Nie jest to już zwykły KV | Durable Object `OAUTH_TOKENS` | Celowo wspólne dla obu backendów. |
-| Tokeny właściciela i refresh | Legacy `ljay:tokens` tylko do importu | SQLite Durable Object `refresh-owner` | Celowo niezależne od wyboru KV/D1. |
-| Klucz publiczny Kick i cooldown rotacji | `kick:public_key`, `kick:public_key:refresh_cooldown` | Brak odpowiednika w D1 | KV pozostaje cache'em, nie główną bazą biznesową. |
-| ID kanału i konfiguracja webhooków Kick | `config:broadcaster_id`, `config:broadcaster_username`, `kick:webhook:subscription_ids` | Kanał jest też odzwierciedlany w `channels` | KV pozostaje częścią konfiguracji/control plane. |
-| Stan migracji KV → D1 | Źródłowe rekordy KV | Tabele migracji D1 i Durable Objects cutover | Tymczasowa ścieżka migracyjna, nie normalna obsługa aplikacji. |
-| Konfiguracja roli Discord | Lokalny `config.json` bota | Metody `ustawRole`/`pobierzRole` istnieją w repozytorium D1, ale Worker ich obecnie nie wywołuje | Nie jest to brak migracji funkcji KV; rola bota nie jest przechowywana w KV. |
+| 1. Łączenie Discord ↔ Kick | Rekordy `link:discord:` i indeks `link:kick:` | `account_links`, zapis transakcyjny | Funkcja zachowana. D1 wymusza unikalność stabilnego Kick User ID, więc konflikt zwraca 409 również wtedy, gdy nick uległ zmianie. To celniejsze zabezpieczenie niż indeks nicku KV. |
+| 2. Odłączanie kont | Brak publicznego endpointu/komendy unlink w aktualnym kontrakcie Workera | Metoda repozytorium `odlaczKonto` istnieje, ale Worker jej nie wywołuje | Brak publicznej funkcji w obu ścieżkach. Nie należy uznawać samej metody repozytorium za nową funkcję aplikacji. |
+| 3. Wyszukiwanie powiązań | Odczyt po Discord ID i lista KV | `pobierzPowiazanie`, `pobierzPowiazania` | Zgodność odpowiedzi `/api/link` i `/api/links` potwierdzona testami. Paginacja D1 używa keyset po Discord ID. |
+| 4. Odczyt subskrypcji | Indeks po ID, następnie warunkowy odczyt po nicku | Zapytanie po ID albo po nicku; ID ma pierwszeństwo | D1 nie wykonuje fallbacku z podanego ID na nick. To celowo bardziej restrykcyjna identyfikacja; brak rekordu po ID daje `unknown`. |
+| 5. Nowe subskrypcje | Zapis rekordu po nicku i indeksu ID | Webhook D1, lease i batch SQL | Ścieżka Worker → D1 przetestowana syntetycznym payloadem. |
+| 6. Odnowienia | Zapis z ochroną przed starszym eventem | UPSERT z monotonicznym `expires_at_ms` | Zachowanie potwierdzone testem Worker oraz współbieżnym testem rzeczywistej D1. |
+| 7. Gift subscriptions | Maks. 200 odbiorców | Maks. 500 odbiorców, batch maks. 44 odbiorców | Świadoma różnica pojemności. Przetestowano 200 dla KV, 500 dla D1 oraz odrzucenie 201/501. Nadlimit jest odrzucany przed zapisem odbiorców. |
+| 8. Cofanie i wygaszanie | Status wynika z `expires_at`; starszy event nie powinien cofnąć indeksu | Status wynika z `expires_at_ms`; aktualizacja metadanych zależy od nowszego eventu | Brak osobnego eventu anulowania w obsługiwanym zestawie webhooków. Wygasanie jest wyliczane przy odczycie. Status `inactive` i `unknown` ma osobne testy. |
+| 9. Zmiany nicków | Zostaje stary klucz `sub:<nick>`; nowy nick tworzy kolejny rekord | Rekord `id:<KickUserID>` aktualizuje bieżący nick | **Różnica widoczna dla lookupu po dawnym nicku.** Test pokazuje: KV może zwrócić dawny rekord jako aktywny, D1 zwraca `unknown`. Odczyt po stabilnym ID nadal wskazuje bieżący rekord. Wymaga decyzji, czy zachowywać historyczne aliasy nicków. |
+| 10. Stabilny Kick User ID | Indeks pomocniczy `sub:user_id:` | Główny klucz rekordu `id:<id>` i indeks D1 | D1 lepiej rozdziela tożsamość od nicku. Migrator uzupełnia ID historyczne tylko przy jednoznacznym dopasowaniu do powiązania konta. |
+| 11. Deduplikacja webhooków | Koordynacja Durable Objects dla ścieżki KV | `webhook_events`, lease i fencing token | D1 rozróżnia `acquired`, `processing`, `processed` i `conflict`. Aktywny duplikat otrzymuje retryable 503, zakończony 200, konflikt typu 409. |
+| 12. OAuth i callback | Wspólny magazyn jednorazowego state w Durable Objects; zapis linku do KV | Ten sam state w DO; callback zapisuje link do D1 | Callback widza z D1 oraz konflikt unikalności przetestowane na poziomie Workera. Walidacja OAuth i PKCE pozostaje wspólna. |
+| 13. Refresh i unieważnianie tokenów | Tokeny właściciela nie są zwykłą częścią migracji KV→D1 | Tokeny właściciela i lease refresh w SQLite Durable Object | Celowo poza D1. CAS, kontrola generacji i ochrona przed spóźnioną rotacją są testowane w runtime `workerd`. |
+| 14. Endpointy administracyjne | KV jako źródło konfiguracji i źródło migracji | D1 dla migracji i danych biznesowych; DO dla latcha cutoveru | Migrator wymaga osobnego `ADMIN_API_SECRET`; brak automatycznego fallbacku do KV po włączeniu D1. Testy API administracyjnego pozostają aktywne. |
+| 15. Worker ↔ bot Discord | Bot korzysta z kontraktu HTTP Workera | Ten sam kontrakt HTTP, backend wybierany po stronie Workera | Komendy Discorda i plik bota nie były przebudowywane. Testy kontraktowe obejmują `/api/check`, `/api/link`, `/api/links`. |
+| 16. Błędy i ponawianie | Błędy walidacji webhooków są odrzucane przed zapisem; duplikat ma własną ścieżkę | Błędy D1 mogą oznaczyć event jako failed i pozwolić na retry | Naprawiono różnicę: niepoprawny payload subskrypcji w D1 zwraca HTTP 400, a nie 500. Testy obejmują retry po błędzie repozytorium, lease i finalizację. |
 
-## Potwierdzone zachowanie
+## Wykryte i naprawione problemy
 
-- `/api/check`, `/api/link` i `/api/links` wybierają repozytorium D1, gdy `D1_ENABLED=true`; w przeciwnym razie korzystają z KV.
-- Callback OAuth widza zapisuje powiązanie w D1 albo w KV zależnie od wybranego backendu.
-- Webhooki mają oddzielne ścieżki KV i D1. D1 zapisuje subskrypcje w batchach, a KV zapisuje je przez odczyt i zapis rekordów.
-- D1 nie robi fallbacku z podanego Kick User ID na nick. To celowe zabezpieczenie przed przypisaniem subskrypcji niewłaściwej osobie.
-- KV pozostaje wymagane po cutoverze dla cache klucza publicznego, metadanych konfiguracji i elementów pomocniczych. Nie wolno usuwać namespace KV po migracji.
-- Limity prezentów różnią się: KV przyjmuje maksymalnie 200 odbiorców, D1 maksymalnie 500. To różnica w pojemności, nie utrata funkcji; trzeba ją jawnie przetestować i udokumentować.
-- Bot Discord komunikuje się z Workerem przez ten sam zestaw endpointów i nie musi znać typu backendu.
+1. **Niezgodny status HTTP dla błędnego payloadu.** Ścieżka D1 zwracała 500, podczas gdy KV zwracało 400. D1 mapuje teraz błędy walidacji na HTTP 400 i oznacza przejęty event jako failed, aby nie pozostawić aktywnego lease.
+2. **Brak testów udanego przetwarzania D1 w Workerze.** Dodano scenariusze `new`, `renewal`, `gifts`, w tym weryfikację zapisywanych pól i źródeł.
+3. **Brak testu callbacku OAuth z D1.** Dodano udany callback widza oraz konflikt unikalnego Kick User ID (409).
+4. **Brak porównania kontraktu API.** Dodano porównanie statusów HTTP, JSON, wartości `null`, dat aktywnych i wygasłych subskrypcji oraz list powiązań.
+5. **Ryzyko paginacji LIMIT/OFFSET.** Zastąpiono ją kursorem keyset po `discord_user_id`. Test 1001 rekordów wstawia nowy rekord przed kursorem w trakcie pobierania i sprawdza brak duplikatów pierwotnego zestawu.
+6. **Brak testu monotoniczności dla różnych eventów.** Dodano współbieżne zakończenie dwóch eventów w rzeczywistej testowej D1; starszy event nie może cofnąć `expires_at_ms`, nicku ani źródła nowszego rekordu.
 
-## Luki w pokryciu testami
+## Migrator KV → D1
 
-### P1 — wymagane przed uznaniem D1 za gotowe
+| Wymaganie | Wynik |
+|---|---|
+| Paginacja KV | Testowana strona po stronie, z kursorem |
+| Wznowienie po przerwaniu | Checkpoint i lease migracji; testy wznowienia |
+| Idempotencja | `migration_items` i ograniczenia unikalności |
+| Konflikty powiązań | Liczone osobno, bez oznaczania niezaimportowanego linku jako poprawnie zaimportowanego |
+| Liczba rekordów | Liczniki raportu porównywane z trwałymi markerami D1 |
+| Nicki i stabilne ID | ID z rekordu KV albo jednoznaczne dopasowanie do `account_links`; niejednoznaczne historyczne rekordy pozostają bez ID |
+| Historyczne rekordy bez ID | Zachowywane; nie są automatycznie przypisywane na podstawie niejednoznacznego nicku |
+| Migracja produkcyjna | **Nie wykonano** |
 
-1. **Pełna ścieżka udanego webhooka na D1.** Obecne testy Workera dla nowych subskrypcji, odnowień i giftów sprawdzają ścieżkę KV. Testy Workera z `D1_ENABLED=true` obejmują obecnie tylko aktywny duplikat (503), zakończony duplikat (200) i konflikt typu eventu (409). Test rzeczywistej D1 sprawdza koordynację webhooka z pustą listą subskrypcji, ale nie pełne przetwarzanie payloadu przez Worker.
-2. **Callback OAuth widza na D1.** Obecne testy callbacku sprawdzają OAuth i zapis powiązania bez włączonego D1. Potrzebny jest test Worker → callback → `account_links`, w tym konflikt unikalnego Kick User ID i zachowanie HTTP 409.
-3. **Kontrakty odpowiedzi API.** Brakuje zestawu porównującego odpowiedzi KV i D1 dla `/api/check`, `/api/link` oraz `/api/links` przy tych samych danych i przypadkach brzegowych. Porównanie ma obejmować status HTTP, pola JSON, wartości null, format dat i semantykę `unknown`.
+## Wyniki testów i CI
 
-### P2 — przed cutoverem produkcyjnym
+Workflow: [CI — run 46073800941](https://github.com/mixal1279/KickSubChecker/actions/runs/46073800941)
 
-4. **Współbieżne, różne eventy dla tego samego użytkownika.** Dodać test dwóch eventów o różnych ID, przetwarzanych równolegle, oraz eventów dostarczonych poza kolejnością. Należy potwierdzić monotoniczne `expires_at_ms`, brak cofania źródła/nicku i poprawny indeks po Kick User ID.
-5. **Gifty na granicach limitów.** Przetestować D1: 0, 1, 500 i 501 odbiorców; KV: 0, 1, 200 i 201. Odrzucenie zbyt dużego eventu musi nastąpić przed częściowym zapisem.
-6. **Paginacja listy powiązań D1.** `/api/links` pobiera strony po 1000 rekordów przez LIMIT/OFFSET. Dodać test granicy 1000/1001 oraz zmian listy między stronami, aby wykryć pominięcia lub duplikaty.
-7. **Testy awarii D1 w pełnym Workerze.** Sprawdzić błąd batcha, utratę lease, nieudaną finalizację webhooka i retry bez fałszywego HTTP 200.
-8. **Weryfikacja semantyki danych po migracji.** Zestawić wynikowe rekordy i zachowanie zapytań po nicku oraz ID, zwłaszcza przy historycznych rekordach bez ID, zmianie nicku i wielu rekordach źródłowych.
+| Kontrola | Wynik |
+|---|---|
+| Node 18.17 — składnia | PASS |
+| Node 18.17 — testy | 182 passed, 2 skipped, 0 failed |
+| Node 18.17 — syntetyczne webhooki | PASS |
+| Node 24 — składnia | PASS |
+| Node 24 — testy | 184 passed, 0 skipped, 0 failed |
+| Node 24 — syntetyczne webhooki | PASS |
+| Durable Objects w runtime `workerd` | PASS |
+| Integracyjne testy rzeczywistej testowej D1 | PASS w jobie Node 24 |
+| `npm audit --audit-level=moderate` | 0 vulnerabilities |
 
-## Kolejność dalszych prac
+Testy webhooków używają syntetycznych payloadów i kontrolowanych fixture'ów. Testy zdalnej D1 są ograniczone do nazwanej bazy testowej i zawierają zabezpieczenia odmawiające użycia produkcyjnego database ID.
 
-1. Dodać testy Worker-level D1 dla udanych eventów `new`, `renewal` i `gifts`.
-2. Dodać test callbacku OAuth z D1 oraz testy kontraktowe API KV ↔ D1.
-3. Dodać testy współbieżności, limitów i paginacji.
-4. Uruchomić pełne CI i rzeczywiste testy wyłącznie na odizolowanej testowej bazie D1.
-5. Dopiero po zielonych testach przygotować staging i próbę cutoveru.
+## Zmienione pliki
 
-## Ograniczenia audytu
+- `index.js` — zgodność statusów błędów webhooków oraz keyset pagination dla listy powiązań.
+- `d1-repository.js` — zapytanie keyset po Discord ID.
+- `package.json` — kontrola składni nowego testu kontraktowego.
+- `test/webhook-worker.integration.test.js` — pełne ścieżki D1 new/renewal/gifts, błędy i limity prezentów.
+- `test/oauth-callback.integration.test.js` — callback widza przez D1 i konflikt unikalności.
+- `test/d1-remote.integration.test.js` — współbieżne eventy i monotoniczność subskrypcji na testowej D1.
+- `test/d1-repository.test.js` — test keyset pagination.
+- `test/api-contract-parity.test.js` — porównanie kontraktów API, wygasanie, paginacja 1001 rekordów i różnica historycznych nicków.
 
-- Nie wykonano prawdziwych dostaw webhooków Kick; testy muszą pozostać syntetyczne.
-- Nie wykonano deployu Workera, migracji danych ani zmian w produkcyjnych zasobach KV, D1 lub Durable Objects.
-- Nie zmieniono `D1_ENABLED`, konfiguracji produkcyjnej ani statusu PR.
-- Ten dokument jest raportem fazy 1, a nie końcowym zatwierdzeniem migracji.
+Nie dodano nowej migracji SQL. Nie zmieniono kodu komend bota Discord.
+
+## Ograniczenia i decyzje przed cutoverem
+
+1. **Historyczne nicki:** trzeba zdecydować, czy po zmianie nicku stary nick ma nadal zwracać status subskrypcji tak jak w KV, czy D1 ma rozpoznawać wyłącznie bieżący nick i stabilny ID. Obecny D1 wybiera drugie zachowanie.
+2. **Limit giftów:** obecny D1 przyjmuje 500, KV 200. To udokumentowana różnica pojemności; dla ścisłej zgodności limit D1 należałoby obniżyć do 200.
+3. **Staging:** nie wykonano osobnego testu end-to-end na wdrożonym staging Workerze z dedykowanym kontem Kick. Nie jest to zastępowane testami lokalnymi.
+4. **Produkcja:** nie wykonano deployu, migracji danych, zmiany `D1_ENABLED`, zapisu do produkcyjnego KV/D1 ani rejestracji prawdziwych webhooków.
+
+## Ocena gotowości
+
+**Automatyczna jakość kodu i testy: PASS. Produkcyjna migracja: NOT READY / wymaga decyzji.**
+
+Nie oznaczam migracji jako w pełni zgodnej, dopóki nie zostaną zatwierdzone różnice w historycznych nickach i limicie giftów oraz nie zostanie wykonany kontrolowany test stagingowy. PR pozostaje otwarty i niescalony.
