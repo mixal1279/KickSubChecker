@@ -169,8 +169,8 @@ Wypełnić dopiero podczas przyszłej, jawnie zatwierdzonej operacji:
 ## Aktualny stan przygotowania
 
 - PR #1: otwarty, niescalony.
-- HEAD podczas aktualizacji: `711ccd36750272e370690dc4a410a2189e407051`.
-- CI dla tego HEAD: run `46076756178` oczekuje na uruchomienie; starsze runy zostały anulowane przy kolejnych aktualizacjach PR.
+- HEAD: aktualny tip gałęzi PR #1; sprawdzać dokładny SHA bezpośrednio w PR przed dalszym działaniem.
+- CI: najnowsze uruchomienie pozostaje w kolejce, a starszy job Node 18.17 jest nadal oznaczony jako aktywny bez rozpoczętych kroków. Nie traktować CI jako PASS.
 - P1: poprawka kodu i testy regresyjne są dodane; nie uznawać ich za zweryfikowane do czasu zielonego CI dla dokładnego HEAD.
 - Staging: niedostępny i nieuruchamiany.
 - Produkcyjny deploy / migracja / zmiana `D1_ENABLED`: niewykonane.
