@@ -461,6 +461,7 @@ async function utworzEnvD1(stanWebhooka) {
         async pobierzGlobalnyStanCutoveru() {
           return { broadcaster_id: broadcasterId, backend: 'd1' };
         },
+        async oznaczGlobalnyCutoverD1() { return true; },
       };
     }
     if (nazwa === `cutover-${broadcasterId}`) {
@@ -468,6 +469,10 @@ async function utworzEnvD1(stanWebhooka) {
         async pobierzStanCutoveru(id) {
           assert.equal(id, broadcasterId);
           return 'd1';
+        },
+        async oznaczCutoverD1(id) {
+          assert.equal(id, broadcasterId);
+          return true;
         },
       };
     }
