@@ -467,7 +467,7 @@ test('dry-run wykrywa powtórzony Kick ID pomiędzy stronami i blokuje gotowoś�
   }
   for (let i = 0; i < 13; i++) {
     const discordId = String(23456789012345670n + BigInt(i));
-    const kickId = i === 12 ? '3456700' : String(3456700n + BigInt(i));
+    const kickId = i === 12 ? '3456701' : String(3456700n + BigInt(i));
     dane.set(`link:discord:${discordId}`, {
       discord_id: discordId, kick_user_id: kickId,
       username: i === 0 ? 'invalid username' : `testuser${i}`,
