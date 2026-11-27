@@ -28,8 +28,9 @@ const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input) => {
   assert.equal(String(input), 'https://api.kick.com/public/v1/public-key');
   publicKeyFetches++;
-  return new Response(JSON.stringify({ public_key: publicKeyPem }), {
-    status: 200,
+  const status = endpointStatuses.length ? endpointStatuses.shift() : 200;
+  return new Response(status === 200 ? JSON.stringify({ public_key: endpointPublicKeyPem }) : 'temporary endpoint failure', {
+    status,
     headers: { 'Content-Type': 'application/json' },
   });
 };
@@ -79,6 +80,9 @@ const env = {
     async put(key, value) {
       stored.set(key, value);
       writes.push({ key, value });
+    },
+    async delete(key) {
+      stored.delete(key);
     },
   },
   OAUTH_TOKENS: {
@@ -137,7 +141,7 @@ async function makeRequest({
   const signedMessage = `${eventId}.${timestamp}.${body}`;
   const signature = new Uint8Array(await crypto.subtle.sign(
     'RSASSA-PKCS1-v1_5',
-    keyPair.privateKey,
+    activeKeyPair.privateKey,
     new TextEncoder().encode(signedMessage),
   ));
   if (tamperSignature) signature[0] ^= 0xff;
@@ -181,9 +185,47 @@ await expectStatus('Nowa subskrypcja', {
     subscriber: { user_id: '700001', username: 'RunnerSubscriber' },
   }),
 }, 200, 'OK');
-assert.equal(publicKeyFetches, 1, 'Worker must fetch the public key from the official Kick endpoint when cache is empty');
+assert.equal(publicKeyFetches, 2, 'Worker must retry one transient HTTP 503 from the official Kick endpoint');
 assert.equal(await env.SUBS_KV.get('kick:public_key'), publicKeyPem, 'Fetched public key must be cached');
 assert.equal((await env.SUBS_KV.get('sub:runnersubscriber', 'json'))?.source, 'channel.subscription.new');
+
+const fetchCountBeforeBadCache = publicKeyFetches;
+await env.SUBS_KV.put('kick:public_key', 'not-a-valid-pem');
+await expectStatus('Uszkodzony cache klucza — ponowne pobranie', {
+  eventId: 'synthetic-bad-key-cache-0009',
+}, 200, 'OK');
+assert.equal(publicKeyFetches, fetchCountBeforeBadCache + 1);
+assert.equal(await env.SUBS_KV.get('kick:public_key'), publicKeyPem);
+
+const fetchCountBeforeOutage = publicKeyFetches;
+await env.SUBS_KV.delete('kick:public_key');
+endpointStatuses = [503, 503];
+await expectStatus('Niedostępne API klucza — bezpieczne odrzucenie', {
+  eventId: 'synthetic-key-endpoint-outage-0010',
+}, 401, 'Invalid signature or stale event');
+assert.equal(publicKeyFetches, fetchCountBeforeOutage + 2);
+endpointStatuses = [];
+
+const rotatedPair = await crypto.subtle.generateKey({
+  name: 'RSASSA-PKCS1-v1_5',
+  modulusLength: 2048,
+  publicExponent: new Uint8Array([1, 0, 1]),
+  hash: 'SHA-256',
+}, true, ['sign', 'verify']);
+const rotatedSpki = new Uint8Array(await crypto.subtle.exportKey('spki', rotatedPair.publicKey));
+let rotatedBinaryKey = '';
+for (const byte of rotatedSpki) rotatedBinaryKey += String.fromCharCode(byte);
+const rotatedPublicKeyPem = `-----BEGIN PUBLIC KEY-----\\n${btoa(rotatedBinaryKey).match(/.{1,64}/g).join('\\n')}\\n-----END PUBLIC KEY-----`;
+activeKeyPair = rotatedPair;
+endpointPublicKeyPem = rotatedPublicKeyPem;
+const fetchCountBeforeRotation = publicKeyFetches;
+await expectStatus('Rotacja klucza — automatyczne odświeżenie cache', {
+  eventId: 'synthetic-key-rotation-0011',
+}, 200, 'OK');
+assert.equal(publicKeyFetches, fetchCountBeforeRotation + 1);
+assert.equal(await env.SUBS_KV.get('kick:public_key'), rotatedPublicKeyPem);
+publicKeyPem = rotatedPublicKeyPem;
+
 
 const renewalExpiry = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString();
 await expectStatus('Odnowienie subskrypcji', {
