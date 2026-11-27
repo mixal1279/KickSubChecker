@@ -56,6 +56,7 @@ function utworzEnv(backend) {
             async pobierzGlobalnyStanCutoveru() {
               return backend === 'd1' ? { broadcaster_id: broadcasterId, backend: 'd1' } : null;
             },
+            async oznaczGlobalnyCutoverD1() { return true; },
           };
         }
         if (name === `cutover-${broadcasterId}`) {
