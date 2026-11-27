@@ -200,6 +200,43 @@ const writesAfterFirstDelivery = writes.length;
 await expectStatus('Ponowna dostawa tego samego eventu', duplicateEvent, 200, 'Duplicate event');
 assert.equal(writes.length, writesAfterFirstDelivery, 'Duplicate delivery must not write subscription data');
 
+const retryEvent = {
+  eventType: 'channel.subscription.new',
+  eventId: 'synthetic-retry-0010',
+  payload: makePayload('channel.subscription.new', {
+    subscriber: { user_id: '700006', username: 'RunnerRetry' },
+  }),
+};
+const originalPut = env.SUBS_KV.put.bind(env.SUBS_KV);
+let failFirstWrite = true;
+env.SUBS_KV.put = async (key, value) => {
+  if (key === 'sub:runnerretry' && failFirstWrite) {
+    failFirstWrite = false;
+    throw new Error('synthetic write failure');
+  }
+  return originalPut(key, value);
+};
+await expectStatus('Awaria zapisu — event pozostaje do ponowienia', retryEvent, 500, 'Webhook processing failed');
+await expectStatus('Ponowienie po błędzie zapisu', retryEvent, 200, 'OK');
+env.SUBS_KV.put = originalPut;
+assert.equal((await env.SUBS_KV.get('sub:runnerretry', 'json'))?.user_id, '700006');
+
+const conflictEventId = 'synthetic-event-id-conflict-0011';
+await expectStatus('Pierwszy event przed sprawdzeniem konfliktu ID', {
+  eventType: 'channel.subscription.new',
+  eventId: conflictEventId,
+  payload: makePayload('channel.subscription.new', {
+    subscriber: { user_id: '700007', username: 'RunnerConflict' },
+  }),
+}, 200, 'OK');
+await expectStatus('Ponowne użycie ID dla innego typu eventu', {
+  eventType: 'channel.subscription.renewal',
+  eventId: conflictEventId,
+  payload: makePayload('channel.subscription.renewal', {
+    subscriber: { user_id: '700007', username: 'RunnerConflict' },
+  }),
+}, 409, 'Webhook event ID conflict');
+
 await expectStatus('Nieprawidłowy podpis', {
   eventId: 'synthetic-invalid-signature-0005',
   tamperSignature: true,
