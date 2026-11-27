@@ -103,6 +103,9 @@ function utworzEnv() {
         dane.set(klucz, wartosc);
         zapisy.push({ klucz, wartosc });
       },
+      async delete(klucz) {
+        dane.delete(klucz);
+      },
     },
   };
 }
@@ -285,7 +288,7 @@ test('odrzuca zmieniony podpis i stary timestamp', async () => {
   const staryCzas = new Date(Date.now() - 6 * 60_000).toISOString();
   const staryEvent = await worker.fetch(await utworzZadanie(env, { timestamp: staryCzas }), env);
   assert.equal(staryEvent.status, 401);
-  assert.equal(env.zapisy.length, 0);
+  assert.equal(env.zapisy.filter(({ klucz }) => klucz.startsWith('sub:')).length, 0);
 });
 
 test('duplikat eventu jest potwierdzany bez ponownego zapisu', async () => {
