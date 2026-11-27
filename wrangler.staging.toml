@@ -1,3 +1,6 @@
+# ARCHIWUM — NIE WDRAŻAĆ.
+# Użytkownik nie ma osobnego stagingu i nie planuje go tworzyć.
+# Plik zachowany historycznie; nie uruchamiać wrangler deploy z tą konfiguracją.
 name = "kick-auth-staging"
 main = "staging-runtime-test.js"
 compatibility_date = "2026-10-01"
