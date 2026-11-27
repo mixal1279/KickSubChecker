@@ -8,6 +8,12 @@ const apiToken = process.env.CLOUDFLARE_API_TOKEN || '';
 const databaseId = process.env.D1_TEST_DATABASE_ID || '';
 const productionDatabaseId = '8130d703-3197-41c4-b480-5dabdbf062a7';
 const skonfigurowano = Boolean(accountId && apiToken && databaseId);
+const expectedAccountId = '1bf7a2788e0a1d36e5aebc15ecf56f9f';
+const expectedTestDatabaseId = '232c709f-b295-4b36-956a-dcbe4efd2029';
+
+if (skonfigurowano && (accountId !== expectedAccountId || databaseId !== expectedTestDatabaseId)) {
+  throw new Error('Testy integracyjne mogą działać wyłącznie na zatwierdzonej, dedykowanej bazie kick-sub-checker-test.');
+}
 
 if (databaseId === productionDatabaseId) {
   throw new Error('Testy integracyjne odmawiają pracy na produkcyjnej bazie D1.');
