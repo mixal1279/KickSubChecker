@@ -495,27 +495,23 @@ test('dry-run paginuje KV bez przekraczania budżetu subrequests i bez zapisów'
     assert.equal(raportPierwszy.links_complete, false);
     assert.equal(raportPierwszy.subscriptions_complete, false);
     assert.equal(raportPierwszy.has_more, true);
-    assert.equal(raportPierwszy.duplicate_check_scope, 'current_page');
-    assert.equal(raportPierwszy.counts_scope, 'current_page');
-    assert.equal(typeof raportPierwszy.links_cursor, 'string');
-    assert.equal(typeof raportPierwszy.subscriptions_cursor, 'string');
+    assert.equal(raportPierwszy.duplicate_check_scope, 'global');
+    assert.equal(raportPierwszy.counts_scope, 'global');
+    assert.equal(typeof raportPierwszy.preflight_id, 'string');
+    assert.equal(raportPierwszy.cutover_ready, false);
 
-    const url = new URL('https://worker.test/api/admin/migrate-kv');
-    url.searchParams.set('dry_run', 'true');
-    url.searchParams.set('links_cursor', raportPierwszy.links_cursor);
-    url.searchParams.set('subscriptions_cursor', raportPierwszy.subscriptions_cursor);
-    const druga = await worker.fetch(new Request(url, {
-      method: 'POST', headers: { Authorization: `Bearer ${sekretAdmina}` },
-    }), env);
+    const druga = await worker.fetch(utworzRequest(raportPierwszy.preflight_id), env);
     assert.equal(druga.status, 200);
     const raportDrugi = await druga.json();
-    assert.equal(raportDrugi.links_seen, 1);
-    assert.equal(raportDrugi.subscriptions_seen, 1);
+    assert.equal(raportDrugi.links_seen, 13);
+    assert.equal(raportDrugi.subscriptions_seen, 13);
+    assert.equal(raportDrugi.links_valid, 13);
+    assert.equal(raportDrugi.subscriptions_valid, 13);
     assert.equal(raportDrugi.links_complete, true);
     assert.equal(raportDrugi.subscriptions_complete, true);
+    assert.equal(raportDrugi.complete, true);
     assert.equal(raportDrugi.has_more, false);
-    assert.equal(raportDrugi.links_cursor, null);
-    assert.equal(raportDrugi.subscriptions_cursor, null);
+    assert.equal(raportDrugi.cutover_ready, true);
     assert.deepEqual(zapisyKv, []);
     assert.deepEqual(wywolaniaD1, []);
   } finally {
