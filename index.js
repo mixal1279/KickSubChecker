@@ -799,6 +799,7 @@ async function handleWebhook(request, env) {
   if (przejecie.status === 'processing') {
     return text('Event is already processing', 503, { 'Retry-After': '5' });
   }
+  if (przejecie.status === 'conflict') return text('Webhook event ID conflict', 409);
   if (przejecie.status !== 'acquired' || typeof przejecie.leaseToken !== 'string') {
     return text('Webhook coordinator unavailable', 503, { 'Retry-After': '30' });
   }
