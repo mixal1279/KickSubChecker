@@ -277,7 +277,7 @@ test('globalny preflight wykrywa duplikaty ID pomiędzy stronami i agreguje rapo
   const stale = await magazyn.zapiszStronePreflightMigracji({
     broadcasterId, sessionId: session.session_id, kind: 'links',
     inputCursor: 'cursor-2', nextCursor: null, complete: true,
-    summary: { seen: 1, valid: 1, skipped: 0, errors: [] },
+    summary: { seen: 0, valid: 0, skipped: 0, errors: [] },
     identifiers: [],
   });
   assert.equal(stale.status, 'already_complete');
