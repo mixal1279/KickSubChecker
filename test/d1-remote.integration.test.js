@@ -252,6 +252,48 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja i CASCADE', {
       { status: 'conflict' },
     );
 
+    // Dwa różne eventy dla jednego stabilnego Kick ID mogą dotrzeć równolegle
+    // i poza kolejnością. Najdłuższy expiry i jego metadane muszą wygrać.
+    const monotonicKickId = noweId();
+    const newerEventId = `monotonic-newer-${crypto.randomUUID()}`;
+    const olderEventId = `monotonic-older-${crypto.randomUUID()}`;
+    const newerLease = await repoD1.przejmijWebhook({
+      broadcasterId, eventId: newerEventId,
+      eventType: 'channel.subscription.renewal',
+    });
+    const olderLease = await repoD1.przejmijWebhook({
+      broadcasterId, eventId: olderEventId,
+      eventType: 'channel.subscription.new',
+    });
+    assert.equal(newerLease.status, 'acquired');
+    assert.equal(olderLease.status, 'acquired');
+    const newerExpiry = teraz + 240_000;
+    const olderExpiry = teraz + 120_000;
+    await Promise.all([
+      repoD1.zakonczWebhook({
+        broadcasterId, eventId: newerEventId, leaseToken: newerLease.leaseToken,
+        subscriptions: [{
+          kickUserId: monotonicKickId, kickUsername: 'newer-kick-name',
+          expiresAtMs: newerExpiry, source: 'channel.subscription.renewal',
+        }],
+      }),
+      repoD1.zakonczWebhook({
+        broadcasterId, eventId: olderEventId, leaseToken: olderLease.leaseToken,
+        subscriptions: [{
+          kickUserId: monotonicKickId, kickUsername: 'older-kick-name',
+          expiresAtMs: olderExpiry, source: 'channel.subscription.new',
+        }],
+      }),
+    ]);
+    const monotonicState = await zapytaj(
+      'SELECT kick_username, expires_at_ms, source FROM subscriptions WHERE broadcaster_id = ? AND subscriber_key = ?',
+      [broadcasterId, `id:${monotonicKickId}`],
+    );
+    assert.equal(monotonicState.results?.length, 1);
+    assert.equal(monotonicState.results[0].kick_username, 'newer-kick-name');
+    assert.equal(Number(monotonicState.results[0].expires_at_ms), newerExpiry);
+    assert.equal(monotonicState.results[0].source, 'channel.subscription.renewal');
+
     const retryEventId = `retry-${crypto.randomUUID()}`;
     const pierwszePrzejecie = await repoD1.przejmijWebhook({
       broadcasterId, eventId: retryEventId,
