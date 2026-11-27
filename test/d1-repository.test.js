@@ -34,7 +34,7 @@ function utworzFakeD1({ zmiany = 1, pierwszy = null, wiersze = [] } = {}) {
       return polecenia.map((_, i) => ({
         success: true,
         meta: { changes: 1 },
-        results: i === 2 && pierwszy ? [pierwszy] : [],
+        results: i === polecenia.length - 1 && pierwszy ? [pierwszy] : [],
       }));
     },
   };
@@ -399,17 +399,21 @@ test('import powiązania z KV używa markera idempotencji i nie tworzy audytu pr
   assert.equal(nowy, true);
   const batch = db.wywolania[0];
   assert.equal(batch.typ, 'batch');
-  assert.equal(batch.polecenia.length, 3);
+  assert.equal(batch.polecenia.length, 4);
   assert.match(batch.polecenia[0].sql, /INSERT INTO account_links/);
   assert.match(batch.polecenia[0].sql, /FROM migration_runs/);
   assert.match(batch.polecenia[0].sql, /lease_token = \\?/);
   assert.match(batch.polecenia[0].sql, /lease_expires_at_ms >/);
   assert.match(batch.polecenia[0].sql, /ON CONFLICT DO NOTHING/);
-  assert.match(batch.polecenia[1].sql, /INSERT OR IGNORE INTO migration_items/);
-  assert.match(batch.polecenia[1].sql, /WHERE EXISTS/);
-  assert.match(batch.polecenia[1].sql, /FROM migration_runs/);
-  assert.match(batch.polecenia[2].sql, /CASE WHEN EXISTS/);
-  assert.match(batch.polecenia[2].sql, /ELSE -1 END AS imported/);
+  assert.match(batch.polecenia[1].sql, /UPDATE account_links SET kick_user_id/);
+  assert.match(batch.polecenia[1].sql, /NOT EXISTS/);
+  assert.match(batch.polecenia[1].sql, /other.kick_user_id/);
+  assert.match(batch.polecenia[2].sql, /INSERT OR IGNORE INTO migration_items/);
+  assert.match(batch.polecenia[2].sql, /WHERE EXISTS/);
+  assert.match(batch.polecenia[2].sql, /FROM migration_runs/);
+  assert.match(batch.polecenia[3].sql, /CASE WHEN EXISTS/);
+  assert.match(batch.polecenia[3].sql, /JOIN account_links/);
+  assert.match(batch.polecenia[3].sql, /ELSE -1 END AS imported/);
   assert.equal(db.wywolania.length, 1, 'Odczyt markera musi być częścią tego samego batcha.');
   assert.doesNotMatch(batch.polecenia.map(x => x.sql).join(' '), /audit_log/);
 });
