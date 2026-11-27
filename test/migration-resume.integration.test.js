@@ -9,7 +9,7 @@ const kanal = '123456789';
 const token = 'test-access-token';
 const teraz = Date.now();
 
-function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bladMarkera = false, bladImportBatch = false, bladListy = false, niekompletnaStrona = false, blokujPierwszyOdczyt = false, niepoprawnyPierwszyLink = false, fazaPoczatkowa = 'links', subskrypcje = 0, countsJson = null, cursorPoczatkowy = null } = {}) {
+function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bladMarkera = false, bladImportBatch = false, bladListy = false, niekompletnaStrona = false, blokujPierwszyOdczyt = false, niepoprawnyPierwszyLink = false, duplikatKickIdNaDrugiejStronie = false, fazaPoczatkowa = 'links', subskrypcje = 0, countsJson = null, cursorPoczatkowy = null } = {}) {
   const rekordy = new Map();
   const subskrypcjeD1 = new Map();
   const markery = new Set();
@@ -188,7 +188,9 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
   }
   for (let i = 0; i < (fazaPoczatkowa === 'subscriptions' ? 0 : 50); i++) {
     const discordId = String(10000000000000000n + BigInt(i));
-    const kickId = niepoprawnyPierwszyLink && i === 0 ? 'invalid-kick-id' : String(200000000 + i);
+    const kickId = niepoprawnyPierwszyLink && i === 0
+      ? 'invalid-kick-id'
+      : (duplikatKickIdNaDrugiejStronie && i === 20 ? '200000000' : String(200000000 + i));
     const key = 'link:discord:' + discordId;
     wpisy.set(key, { discord_id: discordId, kick_user_id: kickId, username: 'Widz' + i });
   }
@@ -454,6 +456,31 @@ test('błędy z wcześniejszych stron blokują cutover i pozwalają wznowić po 
       'rescan musi uzgodnić poprawiony rekord nawet jeśli stary source_key ma już marker');
     assert.equal(srodowisko.konfiguracjaKv.get('config:d1_cutover_complete'), kanal);
     assert.deepEqual(srodowisko.pobierzLatch(), { broadcaster_id: kanal, backend: 'd1' });
+  });
+});
+
+test('konflikt UNIQUE z późniejszej strony blokuje cutover mimo poprawnych markerów pozostałych linków', async () => {
+  const srodowisko = utworzSrodowisko({ duplikatKickIdNaDrugiejStronie: true });
+  await zFetchiemKick(async () => {
+    let odpowiedz;
+    for (let i = 0; i < 5; i++) {
+      odpowiedz = await worker.fetch(requestMigracji(), srodowisko.env);
+    }
+    assert.equal(odpowiedz.status, 409);
+    const raport = await odpowiedz.json();
+    assert.equal(raport.complete, false);
+    assert.equal(raport.blocked, true);
+    assert.equal(raport.links_seen, 50);
+    assert.equal(raport.links_valid, 50);
+    assert.equal(raport.links_skipped, 1);
+    assert.equal(raport.links_conflicts, 1);
+    assert.deepEqual(raport.errors, [{
+      type: 'link', key: 'link:discord:10000000000000020', reason: 'unique_conflict',
+    }]);
+    assert.equal(srodowisko.rekordy.size, 49);
+    assert.equal(srodowisko.markery.size, 49);
+    assert.equal(srodowisko.pobierzLatch(), null);
+    assert.equal(srodowisko.konfiguracjaKv.has('config:d1_cutover_complete'), false);
   });
 });
 
