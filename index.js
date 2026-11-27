@@ -117,7 +117,7 @@ async function fetchKickPublicKey(env, { forceRefresh = false } = {}) {
       }
       const data = await parseJsonResponse(response, 'Pobieranie klucza publicznego Kick');
       const pem = data.public_key || data.data?.public_key;
-      if (typeof pem !== 'string' || !/^-----BEGIN PUBLIC KEY-----[\\s\\S]+-----END PUBLIC KEY-----$/.test(pem.trim())) {
+      if (typeof pem !== 'string' || !/^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KEY-----$/.test(pem.trim())) {
         throw new Error('Kick API nie zwróciło poprawnego klucza publicznego.');
       }
       // Import sprawdza także, czy PEM zawiera poprawny klucz SPKI, nie tylko nagłówek.
@@ -126,7 +126,7 @@ async function fetchKickPublicKey(env, { forceRefresh = false } = {}) {
       return pem;
     } catch (error) {
       lastError = error;
-      if (attempt === 0 && (error.name === 'TypeError' || /HTTP (429|5\\d\\d)/.test(error.message))) {
+      if (attempt === 0 && (error.name === 'TypeError' || /HTTP (429|5\d\d)/.test(error.message))) {
         await new Promise(resolve => setTimeout(resolve, 150));
         continue;
       }
