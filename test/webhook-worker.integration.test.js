@@ -119,6 +119,102 @@ test('przetwarza poprawnie podpisany event dla zarejestrowanej subskrypcji kana�
   assert.ok(env.zapisy.some((x) => x.klucz.startsWith('webhook:seen:')));
 });
 
+
+test('przetwarza nowe zdarzenie subskrypcji i zapisuje dane subskrybenta', async () => {
+  const env = utworzEnv();
+  const expiresAt = new Date(Date.now() + 30 * 86400_000).toISOString();
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.new',
+    subscription: identyfikatory['channel.subscription.new'],
+    eventId: '01TESTEVENT0000000000000011',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      subscriber: { user_id: '987654321', username: 'NewSubscriber' },
+      expires_at: expiresAt,
+    },
+  }), env);
+
+  assert.equal(response.status, 200);
+  const zapis = await env.SUBS_KV.get('sub:newsubscriber', 'json');
+  const indeks = await env.SUBS_KV.get('sub:user_id:987654321', 'json');
+  assert.equal(zapis.user_id, '987654321');
+  assert.equal(zapis.username, 'NewSubscriber');
+  assert.equal(zapis.expires_at, expiresAt);
+  assert.equal(zapis.source, 'channel.subscription.new');
+  assert.deepEqual(indeks, zapis);
+  assert.ok(await env.SUBS_KV.get('webhook:seen:01TESTEVENT0000000000000011'));
+});
+
+test('przetwarza odnowienie i aktualizuje termin oraz źródło subskrypcji', async () => {
+  const env = utworzEnv();
+  const firstExpiry = new Date(Date.now() + 10 * 86400_000).toISOString();
+  const renewedExpiry = new Date(Date.now() + 40 * 86400_000).toISOString();
+
+  const first = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.new',
+    subscription: identyfikatory['channel.subscription.new'],
+    eventId: '01TESTEVENT0000000000000012',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      subscriber: { user_id: '987654322', username: 'RenewingSubscriber' },
+      expires_at: firstExpiry,
+    },
+  }), env);
+  const renewal = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.renewal',
+    subscription: identyfikatory['channel.subscription.renewal'],
+    eventId: '01TESTEVENT0000000000000013',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      subscriber: { user_id: '987654322', username: 'RenewingSubscriber' },
+      expires_at: renewedExpiry,
+    },
+  }), env);
+
+  assert.equal(first.status, 200);
+  assert.equal(renewal.status, 200);
+  const zapis = await env.SUBS_KV.get('sub:renewingsubscriber', 'json');
+  const indeks = await env.SUBS_KV.get('sub:user_id:987654322', 'json');
+  assert.equal(zapis.expires_at, renewedExpiry);
+  assert.equal(zapis.source, 'channel.subscription.renewal');
+  assert.equal(indeks.expires_at, renewedExpiry);
+  assert.equal(indeks.source, 'channel.subscription.renewal');
+  assert.ok(await env.SUBS_KV.get('webhook:seen:01TESTEVENT0000000000000013'));
+});
+
+test('przetwarza gifty i zapisuje każdego poprawnego odbiorcę', async () => {
+  const env = utworzEnv();
+  const expiresAt = new Date(Date.now() + 30 * 86400_000).toISOString();
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.gifts',
+    subscription: identyfikatory['channel.subscription.gifts'],
+    eventId: '01TESTEVENT0000000000000014',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      giftees: [
+        { user_id: '987654323', username: 'GiftRecipientOne' },
+        { user_id: '987654324', username: 'GiftRecipientTwo' },
+      ],
+      expires_at: expiresAt,
+    },
+  }), env);
+
+  assert.equal(response.status, 200);
+  for (const [username, userId] of [
+    ['GiftRecipientOne', '987654323'],
+    ['GiftRecipientTwo', '987654324'],
+  ]) {
+    const zapis = await env.SUBS_KV.get(`sub:${username.toLowerCase()}`, 'json');
+    const indeks = await env.SUBS_KV.get(`sub:user_id:${userId}`, 'json');
+    assert.equal(zapis.user_id, userId);
+    assert.equal(zapis.username, username);
+    assert.equal(zapis.expires_at, expiresAt);
+    assert.equal(zapis.source, 'channel.subscription.gifts');
+    assert.deepEqual(indeks, zapis);
+  }
+  assert.ok(await env.SUBS_KV.get('webhook:seen:01TESTEVENT0000000000000014'));
+});
+
 test('odrzuca poprawnie podpisany event z innego kanału', async () => {
   const env = utworzEnv();
   const payload = {
