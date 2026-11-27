@@ -178,7 +178,7 @@ test('przetwarza nowe zdarzenie subskrypcji i zapisuje dane subskrybenta', async
   assert.equal(zapis.expires_at, expiresAt);
   assert.equal(zapis.source, 'channel.subscription.new');
   assert.deepEqual(indeks, zapis);
-  assert.ok(await env.SUBS_KV.get('webhook:seen:01TESTEVENT0000000000000011'));
+  await sprawdzDuplikat(env, { eventId: '01TESTEVENT0000000000000011' });
 });
 
 test('przetwarza odnowienie i aktualizuje termin oraz źródło subskrypcji', async () => {
@@ -215,7 +215,7 @@ test('przetwarza odnowienie i aktualizuje termin oraz źródło subskrypcji', as
   assert.equal(zapis.source, 'channel.subscription.renewal');
   assert.equal(indeks.expires_at, renewedExpiry);
   assert.equal(indeks.source, 'channel.subscription.renewal');
-  assert.ok(await env.SUBS_KV.get('webhook:seen:01TESTEVENT0000000000000013'));
+  await sprawdzDuplikat(env, { eventId: '01TESTEVENT0000000000000013', eventType: 'channel.subscription.renewal', subscription: identyfikatory['channel.subscription.renewal'], payload: { broadcaster: { user_id: broadcasterId, username: 'testchannel' }, subscriber: { user_id: '987654322', username: 'RenewingSubscriber' }, expires_at: renewedExpiry } });
 });
 
 test('przetwarza gifty i zapisuje każdego poprawnego odbiorcę', async () => {
@@ -248,7 +248,7 @@ test('przetwarza gifty i zapisuje każdego poprawnego odbiorcę', async () => {
     assert.equal(zapis.source, 'channel.subscription.gifts');
     assert.deepEqual(indeks, zapis);
   }
-  assert.ok(await env.SUBS_KV.get('webhook:seen:01TESTEVENT0000000000000014'));
+  await sprawdzDuplikat(env, { eventId: '01TESTEVENT0000000000000014', eventType: 'channel.subscription.gifts', subscription: identyfikatory['channel.subscription.gifts'], payload: { broadcaster: { user_id: broadcasterId, username: 'testchannel' }, giftees: [{ user_id: '987654323', username: 'GiftRecipientOne' }, { user_id: '987654324', username: 'GiftRecipientTwo' }], expires_at: expiresAt } });
 });
 
 test('odrzuca poprawnie podpisany event z innego kanału', async () => {
