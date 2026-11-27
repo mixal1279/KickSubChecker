@@ -93,15 +93,47 @@ async function parseJsonResponse(response, label) {
   if (!response.ok) throw new Error(`${label}: HTTP ${response.status}`);
   return data;
 }
-async function fetchKickPublicKey(env) {
-  const cached = await env.SUBS_KV.get('kick:public_key');
-  if (cached) return cached;
-  const response = await fetch(KICK_PUBLIC_KEY_URL, { signal: AbortSignal.timeout(10_000) });
-  const data = await parseJsonResponse(response, 'Pobieranie klucza publicznego Kick');
-  const pem = data.public_key || data.data?.public_key;
-  if (typeof pem !== 'string' || !pem.includes('BEGIN PUBLIC KEY')) throw new Error('Kick API nie zwróciło poprawnego klucza publicznego.');
-  await env.SUBS_KV.put('kick:public_key', pem, { expirationTtl: 3600 });
-  return pem;
+async function fetchKickPublicKey(env, { forceRefresh = false } = {}) {
+  if (!forceRefresh) {
+    const cached = await env.SUBS_KV.get('kick:public_key');
+    if (cached) {
+      try {
+        await importRsaPublicKey(cached);
+        return cached;
+      } catch {
+        // Nie ufamy uszkodzonemu cache; pobieramy świeży klucz z oficjalnego API.
+        await env.SUBS_KV.delete('kick:public_key');
+      }
+    }
+  }
+
+  let lastError;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await fetch(KICK_PUBLIC_KEY_URL, { signal: AbortSignal.timeout(10_000) });
+      if (!response.ok && (response.status === 429 || response.status >= 500) && attempt === 0) {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        continue;
+      }
+      const data = await parseJsonResponse(response, 'Pobieranie klucza publicznego Kick');
+      const pem = data.public_key || data.data?.public_key;
+      if (typeof pem !== 'string' || !/^-----BEGIN PUBLIC KEY-----[\\s\\S]+-----END PUBLIC KEY-----$/.test(pem.trim())) {
+        throw new Error('Kick API nie zwróciło poprawnego klucza publicznego.');
+      }
+      // Import sprawdza także, czy PEM zawiera poprawny klucz SPKI, nie tylko nagłówek.
+      await importRsaPublicKey(pem);
+      await env.SUBS_KV.put('kick:public_key', pem, { expirationTtl: 3600 });
+      return pem;
+    } catch (error) {
+      lastError = error;
+      if (attempt === 0 && (error.name === 'TypeError' || /HTTP (429|5\\d\\d)/.test(error.message))) {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        continue;
+      }
+      break;
+    }
+  }
+  throw lastError || new Error('Nie udało się pobrać klucza publicznego Kick.');
 }
 async function importRsaPublicKey(pem) {
   const body = pem.replace(/-----BEGIN PUBLIC KEY-----/, '').replace(/-----END PUBLIC KEY-----/, '').replace(/\s+/g, '');
@@ -116,10 +148,21 @@ async function verifyWebhookSignature(env, headers, rawBody) {
   const eventTime = Date.parse(timestamp);
   if (!Number.isFinite(eventTime) || Math.abs(Date.now() - eventTime) > 5 * 60 * 1000) return false;
   try {
-    const key = await importRsaPublicKey(await fetchKickPublicKey(env));
+    let pem = await fetchKickPublicKey(env);
     const signature = Uint8Array.from(atob(encodedSignature), c => c.charCodeAt(0));
     const payload = new TextEncoder().encode(`${id}.${timestamp}.${rawBody}`);
-    const valid = await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, signature, payload);
+    let key = await importRsaPublicKey(pem);
+    let valid = await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, signature, payload);
+
+    if (!valid && await env.SUBS_KV.get('kick:public_key:refresh_cooldown') === null) {
+      // Rotacja klucza może nastąpić przed wygaśnięciem cache. Ograniczamy
+      // wymuszone odświeżanie do jednego razu na minutę, aby błędne podpisy
+      // nie powodowały lawiny zapytań do API Kick.
+      await env.SUBS_KV.put('kick:public_key:refresh_cooldown', '1', { expirationTtl: 60 });
+      pem = await fetchKickPublicKey(env, { forceRefresh: true });
+      key = await importRsaPublicKey(pem);
+      valid = await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, signature, payload);
+    }
     if (!valid) return false;
     // Deduplikacja i zapis ID są wykonywane dopiero po udanym przetworzeniu payloadu.
     // Dzięki temu błąd zapisu nie blokuje ponownej dostawy tego samego webhooka.
