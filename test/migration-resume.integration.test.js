@@ -9,7 +9,7 @@ const kanal = '123456789';
 const token = 'test-access-token';
 const teraz = Date.now();
 
-function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bladMarkera = false, bladImportBatch = false, bladListy = false, niekompletnaStrona = false, blokujPierwszyOdczyt = false, fazaPoczatkowa = 'links', subskrypcje = 0, countsJson = null, cursorPoczatkowy = null } = {}) {
+function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bladMarkera = false, bladImportBatch = false, bladListy = false, niekompletnaStrona = false, blokujPierwszyOdczyt = false, niepoprawnyPierwszyLink = false, fazaPoczatkowa = 'links', subskrypcje = 0, countsJson = null, cursorPoczatkowy = null } = {}) {
   const rekordy = new Map();
   const subskrypcjeD1 = new Map();
   const markery = new Set();
@@ -170,7 +170,7 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
   }
   for (let i = 0; i < (fazaPoczatkowa === 'subscriptions' ? 0 : 50); i++) {
     const discordId = String(10000000000000000n + BigInt(i));
-    const kickId = String(200000000 + i);
+    const kickId = niepoprawnyPierwszyLink && i === 0 ? 'invalid-kick-id' : String(200000000 + i);
     const key = 'link:discord:' + discordId;
     wpisy.set(key, { discord_id: discordId, kick_user_id: kickId, username: 'Widz' + i });
   }
@@ -305,6 +305,13 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
 
   return {
     env, stan: () => stan, rekordy, subskrypcjeD1, markery, konfiguracjaKv, wywolania,
+    pobierzLatch: () => stanCutoveru,
+    naprawPierwszyLink() {
+      const discordId = '10000000000000000';
+      wpisy.set('link:discord:' + discordId, {
+        discord_id: discordId, kick_user_id: '200000000', username: 'Widz0',
+      });
+    },
     odczytRozpoczety, odblokujOdczyt: zwolnijOdczyt,
   };
 }
@@ -368,6 +375,57 @@ test('handler wznawia import 50 linków po awarii checkpointu i paginuje po 16',
     assert.equal(srodowisko.stan().phase, 'subscriptions');
     assert.equal(srodowisko.stan().cursor, null);
     assert.equal(JSON.parse(srodowisko.stan().counts_json).links_seen, 50);
+  });
+});
+
+test('błędy z wcześniejszych stron blokują cutover i pozwalają wznowić po naprawie KV', async () => {
+  const srodowisko = utworzSrodowisko({ niepoprawnyPierwszyLink: true });
+  await zFetchiemKick(async () => {
+    const pierwsza = await worker.fetch(requestMigracji(), srodowisko.env);
+    assert.equal(pierwsza.status, 200);
+    const raportPierwszy = await pierwsza.json();
+    assert.equal(raportPierwszy.links_skipped, 1);
+    assert.deepEqual(raportPierwszy.errors, [{
+      type: 'link', key: 'link:discord:10000000000000000', reason: 'invalid_record',
+    }]);
+
+    const druga = await worker.fetch(requestMigracji(), srodowisko.env);
+    assert.equal(druga.status, 200);
+    const raportDrugi = await druga.json();
+    assert.equal(raportDrugi.links_seen, 32);
+    assert.equal(raportDrugi.links_skipped, 1);
+    assert.equal(raportDrugi.errors.length, 1, 'błąd z pierwszej strony musi przetrwać checkpoint');
+
+    await worker.fetch(requestMigracji(), srodowisko.env);
+    const finalna = await worker.fetch(requestMigracji(), srodowisko.env);
+    assert.equal(finalna.status, 409);
+    const raportZablokowany = await finalna.json();
+    assert.equal(raportZablokowany.complete, false);
+    assert.equal(raportZablokowany.blocked, true);
+    assert.equal(raportZablokowany.needs_rescan, true);
+    assert.equal(raportZablokowany.links_skipped, 1);
+    assert.equal(raportZablokowany.errors.length, 1);
+    assert.equal(srodowisko.stan().status, 'running');
+    assert.equal(srodowisko.stan().phase, 'links');
+    assert.equal(srodowisko.stan().cursor, null);
+    assert.equal(JSON.parse(srodowisko.stan().counts_json).scan_blocked, true);
+    assert.equal(srodowisko.pobierzLatch(), null);
+    assert.equal(srodowisko.konfiguracjaKv.has('config:d1_cutover_complete'), false);
+
+    srodowisko.naprawPierwszyLink();
+    let odpowiedz;
+    for (let i = 0; i < 4; i++) {
+      odpowiedz = await worker.fetch(requestMigracji(), srodowisko.env);
+    }
+    assert.equal(odpowiedz.status, 200);
+    const raportNaprawiony = await odpowiedz.json();
+    assert.equal(raportNaprawiony.complete, true);
+    assert.equal(raportNaprawiony.links_skipped, 0);
+    assert.equal(raportNaprawiony.links_conflicts, 0);
+    assert.equal(raportNaprawiony.errors.length, 0);
+    assert.equal(srodowisko.stan().status, 'completed');
+    assert.equal(srodowisko.konfiguracjaKv.get('config:d1_cutover_complete'), kanal);
+    assert.deepEqual(srodowisko.pobierzLatch(), { broadcaster_id: kanal, backend: 'd1' });
   });
 });
 
