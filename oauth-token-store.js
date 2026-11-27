@@ -304,7 +304,7 @@ export class OAuthTokenStore extends DurableObject {
         eventId,
       ).toArray()[0];
       if (obecny && obecny.event_type !== eventType) {
-        throw new Error('ID webhooka zostało wcześniej użyte dla innego typu eventu.');
+        return { status: 'conflict' };
       }
       if (obecny && obecny.expires_at_ms > teraz && obecny.status === 'processed') {
         return { status: 'processed' };
