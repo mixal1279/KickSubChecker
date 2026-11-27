@@ -95,6 +95,7 @@ function utworzEnv(backend, { linkCount = 1, mutateD1AfterFirstPage = false } = 
     },
   };
 
+  let d1AllCalls = 0;
   if (backend === 'd1') {
     env.D1_ENABLED = 'true';
     env.DB = {
@@ -151,8 +152,8 @@ function utworzEnv(backend, { linkCount = 1, mutateD1AfterFirstPage = false } = 
   return env;
 }
 
-async function getJson(backend, path) {
-  const env = utworzEnv(backend);
+async function getJson(backend, path, options = {}) {
+  const env = utworzEnv(backend, options);
   const response = await worker.fetch(new Request(`https://worker.test${path}`, {
     headers: { Authorization: 'Bearer contract-test-secret' },
   }), env);
