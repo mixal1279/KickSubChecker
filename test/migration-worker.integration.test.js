@@ -460,6 +460,45 @@ test('endpoint migracji bezpiecznie kończy się przy awarii odczytu KV', async 
 });
 
 
+test('dry-run wykrywa powtórzony Kick ID pomiędzy stronami i blokuje gotowość cutoveru', async () => {
+  const { env, dane, zapisyKv, wywolaniaD1 } = utworzEnv();
+  for (const key of [...dane.keys()]) {
+    if (key.startsWith('link:discord:') || key.startsWith('sub:')) dane.delete(key);
+  }
+  for (let i = 0; i < 13; i++) {
+    const discordId = String(23456789012345670n + BigInt(i));
+    const kickId = i === 12 ? '3456700' : String(3456700n + BigInt(i));
+    dane.set(`link:discord:${discordId}`, {
+      discord_id: discordId, kick_user_id: kickId, username: `testuser${i}`,
+    });
+  }
+  const poprzedniFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    data: [{ user_id: broadcasterId, username: 'testchannel' }],
+  }), { status: 200 });
+  try {
+    const pierwsza = await worker.fetch(utworzRequest(), env);
+    const raportPierwszy = await pierwsza.json();
+    assert.equal(pierwsza.status, 200);
+    assert.equal(raportPierwszy.links_complete, false);
+    const druga = await worker.fetch(utworzRequest(raportPierwszy.preflight_id), env);
+    const raport = await druga.json();
+    assert.equal(druga.status, 200);
+    assert.equal(raport.complete, true);
+    assert.equal(raport.links_seen, 13);
+    assert.equal(raport.links_valid, 12);
+    assert.equal(raport.links_skipped, 1);
+    assert.equal(raport.links_duplicates, 1);
+    assert.equal(raport.cutover_ready, false);
+    assert.ok(raport.errors.some((error) =>
+      error.key === 'link:discord:23456789012345682' && error.reason === 'duplicate_kick_id'));
+    assert.deepEqual(zapisyKv, []);
+    assert.deepEqual(wywolaniaD1, []);
+  } finally {
+    globalThis.fetch = poprzedniFetch;
+  }
+});
+
 test('dry-run paginuje KV bez przekraczania budżetu subrequests i bez zapisów', async () => {
   const { env, dane, zapisyKv, wywolaniaD1 } = utworzEnv();
   for (const key of [...dane.keys()]) {
