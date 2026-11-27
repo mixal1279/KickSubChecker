@@ -21,6 +21,12 @@ const identyfikatory = {
   'channel.subscription.gifts': '01JABCDEF0123456789ABCDE03',
 };
 
+async function sprawdzDuplikat(env, opcje = {}) {
+  const response = await worker.fetch(await utworzZadanie(env, opcje), env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'Duplicate event');
+}
+
 function utworzEnv() {
   const dane = new Map([
     ['kick:public_key', pem],
@@ -146,7 +152,7 @@ test('przetwarza poprawnie podpisany event dla zarejestrowanej subskrypcji kana�
   const zapis = env.zapisy.find((x) => x.klucz === 'sub:testsubscriber');
   assert.ok(zapis);
   assert.equal(JSON.parse(zapis.wartosc).user_id, '987654321');
-  assert.ok(env.zapisy.some((x) => x.klucz.startsWith('webhook:seen:')));
+  await sprawdzDuplikat(env);
 });
 
 
@@ -295,19 +301,35 @@ test('duplikat eventu jest potwierdzany bez ponownego zapisu', async () => {
 
 test('równoległa dostawa tego samego eventu KV nie wykonuje podwójnego zapisu', async () => {
   const env = utworzEnv();
-  const [pierwsza, druga] = await Promise.all([
-    utworzZadanie(env, { eventId: '01TESTEVENT0000000000000091' }),
-    utworzZadanie(env, { eventId: '01TESTEVENT0000000000000091' }),
-  ]).then((requests) => Promise.all(requests.map((request) => worker.fetch(request, env))));
+  const originalGet = env.SUBS_KV.get.bind(env.SUBS_KV);
+  let odblokujZapis;
+  let sygnalZapisu;
+  const blokadaZapisu = new Promise((resolve) => { odblokujZapis = resolve; });
+  const zapisRozpoczety = new Promise((resolve) => { sygnalZapisu = resolve; });
+  let zatrzymano = false;
+  env.SUBS_KV.get = async (key, typ) => {
+    if (key === 'sub:testsubscriber' && !zatrzymano) {
+      zatrzymano = true;
+      sygnalZapisu();
+      await blokadaZapisu;
+    }
+    return originalGet(key, typ);
+  };
 
-  const statusy = [pierwsza.status, druga.status].sort();
-  assert.deepEqual(statusy, [200, 503]);
-  const ponowna = await worker.fetch(
+  const pierwszeZadanie = worker.fetch(
     await utworzZadanie(env, { eventId: '01TESTEVENT0000000000000091' }),
     env,
   );
-  assert.equal(ponowna.status, 200);
-  assert.equal(await ponowna.text(), 'Duplicate event');
+  await zapisRozpoczety;
+  const drugie = await worker.fetch(
+    await utworzZadanie(env, { eventId: '01TESTEVENT0000000000000091' }),
+    env,
+  );
+  assert.equal(drugie.status, 503);
+  odblokujZapis();
+  const pierwsze = await pierwszeZadanie;
+  assert.equal(pierwsze.status, 200);
+  await sprawdzDuplikat(env, { eventId: '01TESTEVENT0000000000000091' });
   assert.equal(env.zapisy.filter((x) => x.klucz === 'sub:testsubscriber').length, 1);
 });
 
