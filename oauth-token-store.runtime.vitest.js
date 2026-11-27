@@ -247,7 +247,7 @@ describe("OAuthTokenStore — runtime workerd i SQLite", () => {
     await expect(stub.przejmijWebhookKV({
       eventId,
       eventType: "channel.subscription.gifts",
-    })).rejects.toThrow("ID webhooka zostało wcześniej użyte dla innego typu eventu.");
+    })).resolves.toEqual({ status: "conflict" });
   });
 
   it("przydziela unikalne generacje OAuth przy równoległych żądaniach", async () => {
