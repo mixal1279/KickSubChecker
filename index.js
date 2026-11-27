@@ -1029,12 +1029,16 @@ async function handleApi(request, env) {
   }
   if (url.pathname === '/api/admin/migrate-kv') {
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
-    const dozwoloneParametry = new Set(['dry_run', 'preflight_id']);
+    const dozwoloneParametry = new Set([
+      'dry_run', 'preflight_id', 'links_cursor', 'subscriptions_cursor', 'links_done', 'subscriptions_done',
+    ]);
     const nieznaneParametry = [...url.searchParams.keys()].filter((parametr) => !dozwoloneParametry.has(parametr));
     if (nieznaneParametry.length > 0) return json({ error: 'invalid_query_parameter' }, 400);
     if (request.body !== null) return json({ error: 'unexpected_request_body' }, 400);
     for (const parametr of dozwoloneParametry) {
-      if (url.searchParams.getAll(parametr).length > 1) return json({ error: 'duplicate_query_parameter' }, 400);
+      if (parametr !== 'dry_run' && url.searchParams.getAll(parametr).length > 1) {
+        return json({ error: 'duplicate_query_parameter' }, 400);
+      }
     }
     const parametryDryRun = url.searchParams.getAll('dry_run');
     if (parametryDryRun.length > 1 || (parametryDryRun.length === 1 && !['true', 'false'].includes(parametryDryRun[0]))) {
@@ -1045,11 +1049,32 @@ async function handleApi(request, env) {
     if (preflightId !== null && (!/^[0-9a-f-]{36}$/i.test(preflightId) || !dryRun)) {
       return json({ error: 'invalid_preflight_id' }, 400);
     }
-    if (!zapisyZamrozone(env)) {
-      return json({ error: 'migration_write_freeze_required' }, 409);
+    const legacyPagination = ['links_cursor', 'subscriptions_cursor', 'links_done', 'subscriptions_done'];
+    if (!dryRun && legacyPagination.some((parametr) => url.searchParams.has(parametr))) {
+      return json({ error: 'pagination_only_available_for_dry_run' }, 400);
+    }
+    for (const parametr of ['links_done', 'subscriptions_done']) {
+      const wartosc = url.searchParams.get(parametr);
+      if (wartosc !== null && !['true', 'false'].includes(wartosc)) {
+        return json({ error: 'invalid_pagination_flag' }, 400);
+      }
+    }
+    for (const parametr of ['links_cursor', 'subscriptions_cursor']) {
+      const wartosc = url.searchParams.get(parametr);
+      if (wartosc !== null && (!wartosc || wartosc.length > 2048)) {
+        return json({ error: 'invalid_pagination_cursor' }, 400);
+      }
+    }
+    if (
+      (url.searchParams.get('links_done') === 'true' && url.searchParams.has('links_cursor'))
+      || (url.searchParams.get('subscriptions_done') === 'true' && url.searchParams.has('subscriptions_cursor'))
+    ) return json({ error: 'conflicting_pagination_parameters' }, 400);
+    if (legacyPagination.some((parametr) => url.searchParams.has(parametr))) {
+      return json({ error: 'legacy_pagination_unsupported_use_preflight_id' }, 400);
     }
     const repo = repozytorium(env, true);
     if (!repo) return json({ error: 'd1_not_configured' }, 503);
+    if (!zapisyZamrozone(env)) return json({ error: 'migration_write_freeze_required' }, 409);
     if (!env.SUBS_KV || typeof env.SUBS_KV.get !== 'function' || typeof env.SUBS_KV.list !== 'function') {
       return json({ error: 'kv_not_configured' }, 503);
     }
