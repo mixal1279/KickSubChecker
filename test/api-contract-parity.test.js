@@ -9,13 +9,24 @@ const kickUserId = '987654321';
 const expiresAt = new Date(Date.now() + 30 * 86400_000).toISOString();
 const linkedAt = new Date('2026-11-20T12:34:56.000Z').toISOString();
 
-function utworzEnv(backend) {
+function utworzEnv(backend, { linkCount = 1, mutateD1AfterFirstPage = false } = {}) {
   const link = {
     discord_id: discordId,
     username: 'ParityUser',
     kick_user_id: kickUserId,
     linked_at: linkedAt,
   };
+  const links = linkCount === 1 ? [{
+    discord_user_id: discordId,
+    kick_user_id: kickUserId,
+    kick_username: link.username,
+    linked_at: link.linked_at,
+  }] : Array.from({ length: linkCount }, (_, i) => ({
+    discord_user_id: String(20_000_000_000_000_000n + BigInt(i)),
+    kick_user_id: String(30_000_000_000_000_000n + BigInt(i)),
+    kick_username: `ParityUser${i}`,
+    linked_at: link.linked_at,
+  }));
   const subscription = {
     user_id: kickUserId,
     username: 'ParityUser',
@@ -27,9 +38,17 @@ function utworzEnv(backend) {
     ['config:broadcaster_username', 'testchannel'],
     [`sub:user_id:${kickUserId}`, JSON.stringify(subscription)],
     ['sub:parityuser', JSON.stringify(subscription)],
-    [`link:discord:${discordId}`, JSON.stringify(link)],
     [`link:kick:parityuser`, JSON.stringify(link)],
   ]);
+  for (const item of links) {
+    const record = {
+      discord_id: item.discord_user_id,
+      username: item.kick_username,
+      kick_user_id: item.kick_user_id,
+      linked_at: item.linked_at,
+    };
+    kv.set(`link:discord:${item.discord_user_id}`, JSON.stringify(record));
+  }
   const env = {
     BOT_API_SECRET: 'contract-test-secret',
     KICK_BROADCASTER_ID: broadcasterId,
@@ -43,10 +62,15 @@ function utworzEnv(backend) {
       },
       async put(key, value) { kv.set(key, value); },
       async delete(key) { kv.delete(key); },
-      async list({ prefix }) {
+      async list({ prefix, cursor, limit = 1000 }) {
+        const keys = [...kv.keys()].filter(key => key.startsWith(prefix)).sort();
+        const offset = cursor ? Number(cursor) : 0;
+        const page = keys.slice(offset, offset + limit);
+        const nextOffset = offset + page.length;
         return {
-          keys: [...kv.keys()].filter(key => key.startsWith(prefix)).map(name => ({ name })),
-          list_complete: true,
+          keys: page.map(name => ({ name })),
+          list_complete: nextOffset >= keys.length,
+          cursor: nextOffset >= keys.length ? undefined : String(nextOffset),
         };
       },
     },
@@ -100,14 +124,21 @@ function utworzEnv(backend) {
                 return null;
               },
               async all() {
-                return {
-                  success: true,
-                  results: [{
-                    discord_user_id: discordId,
-                    kick_user_id: kickUserId,
-                    kick_username: link.username,
-                  }],
-                };
+                const after = String(args[1] || '');
+                const limit = Number(args[2] || 1000);
+                const page = links
+                  .filter(item => item.discord_user_id > after)
+                  .sort((a, b) => a.discord_user_id.localeCompare(b.discord_user_id))
+                  .slice(0, limit);
+                if (mutateD1AfterFirstPage && d1AllCalls++ === 0) {
+                  links.unshift({
+                    discord_user_id: '10000000000000000',
+                    kick_user_id: '40000000000000000',
+                    kick_username: 'InsertedDuringPagination',
+                    linked_at: link.linked_at,
+                  });
+                }
+                return { success: true, results: page };
               },
               async run() { return { success: true, meta: { changes: 1 } }; },
             };
@@ -174,4 +205,16 @@ test('kontrakt /api/links zachowuje strukturę listy powiązań', async () => {
     username: 'ParityUser',
     kick_user_id: kickUserId,
   }]);
+});
+test('paginacja /api/links D1 nie duplikuje rekordów przy wstawieniu przed kursorem', async () => {
+  const kv = await getJson('kv', '/api/links', { linkCount: 1001 });
+  const d1 = await getJson('d1', '/api/links', {
+    linkCount: 1001, mutateD1AfterFirstPage: true,
+  });
+  assert.equal(kv.status, 200);
+  assert.equal(d1.status, 200);
+  assert.equal(kv.body.links.length, 1001);
+  assert.equal(d1.body.links.length, 1001);
+  assert.equal(new Set(d1.body.links.map(item => item.discord_id)).size, 1001);
+  assert.equal(d1.body.links.some(item => item.username === 'InsertedDuringPagination'), false);
 });

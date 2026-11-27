@@ -111,6 +111,23 @@ test('brak rekordu subskrypcji zwraca unknown, a nie inactive', async () => {
   assert.deepEqual(status, { status: 'unknown', subscribed: null, expires_at_ms: null });
 });
 
+test('paginacja powiązań D1 używa stabilnego kursora keyset', async () => {
+  const db = utworzFakeD1({ wiersze: [{
+    discord_user_id: '34567', kick_user_id: '45678', kick_username: 'Nick',
+  }] });
+  const repo = utworzRepozytoriumD1(db);
+
+  const page = await repo.pobierzPowiazania({
+    broadcasterId: '12345', limit: 1000, afterDiscordUserId: '23456',
+  });
+
+  assert.equal(page.length, 1);
+  const query = db.wywolania[0];
+  assert.match(query.sql, /discord_user_id > \\?/);
+  assert.doesNotMatch(query.sql, /OFFSET/i);
+  assert.deepEqual(query.args, ['12345', '23456', 1000]);
+});
+
 test('pobieranie roli jest ograniczone do kanału i serwera', async () => {
   const db = utworzFakeD1({ pierwszy: { subscriber_role_id: '98765' } });
   const repo = utworzRepozytoriumD1(db);

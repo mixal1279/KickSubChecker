@@ -160,15 +160,17 @@ export function utworzRepozytoriumD1(db) {
       `).bind(wymagajId(broadcasterId, 'ID kanału Kick'), wymagajId(discordUserId, 'ID użytkownika Discord')).first();
     },
 
-    async pobierzPowiazania({ broadcasterId, limit = 1000, offset = 0 }) {
+    async pobierzPowiazania({ broadcasterId, limit = 1000, afterDiscordUserId = '' }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const bezpiecznyLimit = Math.max(1, Math.min(1000, Number.parseInt(limit, 10) || 1000));
-      const bezpiecznyOffset = Math.max(0, Number.parseInt(offset, 10) || 0);
+      const cursor = afterDiscordUserId == null || afterDiscordUserId === ''
+        ? '' : wymagajId(afterDiscordUserId, 'kursora Discord');
       const wynik = await db.prepare(`
         SELECT discord_user_id, kick_user_id, kick_username
-        FROM account_links WHERE broadcaster_id = ?
-        ORDER BY discord_user_id LIMIT ? OFFSET ?
-      `).bind(kanal, bezpiecznyLimit, bezpiecznyOffset).all();
+        FROM account_links
+        WHERE broadcaster_id = ? AND discord_user_id > ?
+        ORDER BY discord_user_id LIMIT ?
+      `).bind(kanal, cursor, bezpiecznyLimit).all();
       return wynik?.results || [];
     },
 

@@ -1423,12 +1423,14 @@ async function handleApi(request, env) {
     if (repo) {
       const broadcasterId = await pobierzBroadcasterId(env);
       const links = [];
-      let offset = 0;
+      let afterDiscordUserId = '';
       while (true) {
-        const page = await repo.pobierzPowiazania({ broadcasterId, limit: 1000, offset });
+        const page = await repo.pobierzPowiazania({
+          broadcasterId, limit: 1000, afterDiscordUserId,
+        });
         links.push(...page.map((record) => ({ discord_id: record.discord_user_id, username: record.kick_username, kick_user_id: record.kick_user_id })));
         if (page.length < 1000) break;
-        offset += page.length;
+        afterDiscordUserId = page[page.length - 1].discord_user_id;
       }
       return json({ links });
     }
