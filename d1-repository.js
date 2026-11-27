@@ -258,7 +258,22 @@ export function utworzRepozytoriumD1(db) {
         VALUES (?, ?, ?, 'processing', ?, ?, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) + 300000)
       `).bind(kanal, eventId, eventType, teraz, leaseToken).run();
       sprawdzWynik(wynik, 'Rejestracja webhooka');
-      if (Number(wynik.meta?.changes || 0) === 1) return leaseToken;
+      if (Number(wynik.meta?.changes || 0) === 1) {
+        return { status: 'acquired', leaseToken };
+      }
+
+      // Rozróżniamy zakończony event, aktywną pracę i ponowne użycie ID.
+      // Nie wolno potwierdzić aktywnego duplikatu kodem 200: Kick przestałby
+      // ponawiać dostawę, nawet gdy pierwsza instancja później zakończy się błędem.
+      const obecny = await db.prepare(`
+        SELECT event_type, status
+        FROM webhook_events
+        WHERE broadcaster_id = ? AND event_id = ?
+      `).bind(kanal, eventId).first();
+
+      if (!obecny) return { status: 'processing' };
+      if (obecny.event_type !== eventType) return { status: 'conflict' };
+      if (obecny.status === 'processed') return { status: 'processed' };
 
       // Przejęcie wymaga failed albo wygasłego lease; token odgradza poprzednią instancję.
       const ponowienie = await db.prepare(`
@@ -266,7 +281,7 @@ export function utworzRepozytoriumD1(db) {
         SET status = 'processing', received_at_ms = ?, processed_at_ms = NULL,
           lease_token = ?,
           lease_expires_at_ms = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) + 300000
-        WHERE broadcaster_id = ? AND event_id = ?
+        WHERE broadcaster_id = ? AND event_id = ? AND event_type = ?
           AND (
             status = 'failed'
             OR (status = 'processing' AND (
@@ -275,9 +290,11 @@ export function utworzRepozytoriumD1(db) {
                 CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 300000)
             ))
           )
-      `).bind(teraz, leaseToken, kanal, eventId).run();
+      `).bind(teraz, leaseToken, kanal, eventId, eventType).run();
       sprawdzWynik(ponowienie, 'Ponowne przejęcie webhooka');
-      return Number(ponowienie.meta?.changes || 0) === 1 ? leaseToken : false;
+      return Number(ponowienie.meta?.changes || 0) === 1
+        ? { status: 'acquired', leaseToken }
+        : { status: 'processing' };
     },
 
     async zakonczWebhook({ broadcasterId, eventId, leaseToken, subscriptions }) {
