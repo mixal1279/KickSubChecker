@@ -184,4 +184,4 @@ W commicie `0f349698c8be9c4ddac9147eb9560cf3581a4f7f` i kolejnych poprawkach tes
 - Nie wykonywano prawdziwych operacji webhooków Kick.
 - PR #1 pozostaje otwarty i niescalony.
 
-**Ocena końcowa po remediacji:** P1 jest naprawiony w kodzie i pokryty testami regresyjnymi. CI dla aktualnego HEAD pozostaje niezweryfikowane: GitHub Actions ma uruchomienie oczekujące, a wcześniejszy job Node 18.17 pozostaje oznaczony jako „in progress” bez rozpoczętych kroków. Nie oznaczamy testów jako PASS. Produkcyjny cutover nadal ma status **NO-GO** do czasu zielonego CI dla dokładnego HEAD i jawnej decyzji w sprawie pozostałych ograniczeń dry-run.
+**Ocena końcowa po remediacji:** P1 jest naprawiony i zweryfikowany. CI run [46077111467](https://github.com/mixal1279/KickSubChecker/actions/runs/46077111467) dla kodowego SHA `ae37cf93e112afa648b401e92cdccc73ec396a95` zakończył się PASS: Node 24 — 187/187, Node 18.17 — 185/187 (2 pominięte, 0 błędów), syntetyczne webhooki PASS, Durable Objects/workerd — 19/19, `npm audit` — 0 podatności. Produkcyjny cutover nadal ma status **NO-GO** do czasu jawnej decyzji w sprawie pozostałych ograniczeń dry-run i osobnej zgody użytkownika.
