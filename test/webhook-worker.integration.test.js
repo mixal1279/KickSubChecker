@@ -567,6 +567,46 @@ test('D1 przetwarza webhook gifts i zapisuje każdego odbiorcę', async () => {
   assert.ok(inserts.every(x => x.args[5] === 'channel.subscription.gifts'));
 });
 
+test('D1 przyjmuje dokładnie 500 odbiorców gift subscriptions', async () => {
+  const env = await utworzEnvD1(null, { przejecieChanges: 1 });
+  const giftees = Array.from({ length: 500 }, (_, i) => ({
+    user_id: String(987650000 + i), username: `D1GiftUser${i}`,
+  }));
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.gifts',
+    subscription: identyfikatory['channel.subscription.gifts'],
+    eventId: '01D1GIFTS5000000000000000001',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      giftees,
+      expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+    },
+  }), env);
+  assert.equal(response.status, 200);
+  const inserts = env.d1Operacje.flatMap(x => x.polecenia || [])
+    .filter(x => x.sql.includes('INSERT INTO subscriptions'));
+  assert.equal(inserts.length, 500);
+});
+
+test('KV przyjmuje dokładnie 200 odbiorców gift subscriptions', async () => {
+  const env = utworzEnv();
+  const giftees = Array.from({ length: 200 }, (_, i) => ({
+    user_id: String(987660000 + i), username: `KVGiftUser${i}`,
+  }));
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.gifts',
+    subscription: identyfikatory['channel.subscription.gifts'],
+    eventId: '01KVGIFTS2000000000000000001',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      giftees,
+      expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+    },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal(env.zapisy.filter(x => x.klucz.startsWith('sub:') && !x.klucz.startsWith('sub:user_id:')).length, 200);
+});
+
 test('D1 zachowuje HTTP 400 dla niepoprawnego payloadu subskrypcji', async () => {
   const env = await utworzEnvD1(null, { przejecieChanges: 1 });
   const response = await worker.fetch(await utworzZadanie(env, {
