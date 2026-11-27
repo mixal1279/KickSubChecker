@@ -62,6 +62,7 @@ function utworzEnv(backend) {
         if (name === `cutover-${broadcasterId}`) {
           return {
             async pobierzStanCutoveru() { return backend === 'd1' ? 'd1' : null; },
+            async oznaczCutoverD1() { return true; },
           };
         }
         throw new Error(`Unexpected Durable Object: ${name}`);
