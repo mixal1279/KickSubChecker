@@ -59,26 +59,26 @@ Brak stagingu nie jest traktowany jako błąd implementacji ani powód do tworze
 
 ## Wyniki testów i CI
 
-Workflow: [CI — run 46074716602](https://github.com/mixal1279/KickSubChecker/actions/runs/46074716602) — Node 18.17 i Node 24: oba joby PASS. To potwierdza testy na aktualnym HEAD, ale nie pokrywa opisanych niżej scenariuszy pominiętych rekordów.
+Najnowszy pełny CI dla kodowego SHA `40927d9fe18958c8c6cce0467b41228a0527f194`: [run 46078748258](https://github.com/mixal1279/KickSubChecker/actions/runs/46078748258) — **PASS**.
 
 | Kontrola | Wynik |
-|---|---|
-| Node 18.17 — składnia | PASS |
-| Node 18.17 — testy | 182 passed, 2 skipped, 0 failed |
+|---|---:|
+| Node 18.17 — testy | 188 passed, 2 skipped, 0 failed |
 | Node 18.17 — syntetyczne webhooki | PASS |
-| Node 24 — składnia | PASS |
-| Node 24 — testy | 184 passed, 0 skipped, 0 failed |
+| Node 24 — testy | 190 passed, 0 skipped, 0 failed |
 | Node 24 — syntetyczne webhooki | PASS |
-| Durable Objects w runtime `workerd` | PASS |
-| Integracyjne testy rzeczywistej testowej D1 | PASS w jobie Node 24 |
+| Durable Objects w runtime `workerd` | 21 passed |
+| Integracyjne testy rzeczywistej testowej D1 | PASS |
 | `npm audit --audit-level=moderate` | 0 vulnerabilities |
 
-Testy webhooków używają syntetycznych payloadów i kontrolowanych fixture'ów. Testy zdalnej D1 są ograniczone do nazwanej bazy testowej i zawierają zabezpieczenia odmawiające użycia produkcyjnego database ID.
+Testy webhooków używają syntetycznych payloadów i kontrolowanych fixture'ów. Testy zdalnej D1 są ograniczone do nazwanej bazy testowej i zawierają zabezpieczenia odmawiające użycia produkcyjnego database ID. Testy globalnego preflightu obejmują rzeczywiste SQLite Durable Object w runtime `workerd`.
 
 ## Zmienione pliki
 
-- `index.js` — zgodność statusów błędów webhooków oraz keyset pagination dla listy powiązań.
-- `d1-repository.js` — zapytanie keyset po Discord ID.
+- `index.js` — zgodność statusów błędów webhooków, keyset pagination, fail-closed finalizacja migracji i globalny preflight dry-run.
+- `d1-repository.js` — zapytanie keyset po Discord ID i bezpieczne uzgadnianie rekordów migracji.
+- `oauth-token-store.js` — sesje globalnego preflightu, trwałe liczniki/błędy i indeksy identyfikatorów w SQLite Durable Object.
+- `oauth-token-store.runtime.vitest.js` — testy preflightu w rzeczywistym runtime `workerd`.
 - `package.json` — kontrola składni nowego testu kontraktowego.
 - `test/webhook-worker.integration.test.js` — pełne ścieżki D1 new/renewal/gifts, błędy i limity prezentów.
 - `test/oauth-callback.integration.test.js` — callback widza przez D1 i konflikt unikalności.
