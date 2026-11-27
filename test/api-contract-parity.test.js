@@ -24,6 +24,7 @@ function utworzEnv(backend) {
   };
   const kv = new Map([
     ['config:broadcaster_id', broadcasterId],
+    ['config:broadcaster_username', 'testchannel'],
     [`sub:user_id:${kickUserId}`, JSON.stringify(subscription)],
     ['sub:parityuser', JSON.stringify(subscription)],
     [`link:discord:${discordId}`, JSON.stringify(link)],
