@@ -70,6 +70,30 @@ export class OAuthTokenStore extends DurableObject {
       )
     `);
     this.sql.exec('CREATE INDEX IF NOT EXISTS idx_kv_webhook_events_expiry ON kv_webhook_events(expires_at_ms)');
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS migration_preflight_sessions (
+        session_id TEXT PRIMARY KEY,
+        broadcaster_id TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        links_cursor TEXT,
+        subscriptions_cursor TEXT,
+        links_complete INTEGER NOT NULL DEFAULT 0,
+        subscriptions_complete INTEGER NOT NULL DEFAULT 0,
+        counts_json TEXT NOT NULL
+      )
+    `);
+    this.sql.exec('CREATE INDEX IF NOT EXISTS idx_migration_preflight_expiry ON migration_preflight_sessions(expires_at_ms)');
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS migration_preflight_ids (
+        session_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('discord', 'kick')),
+        value TEXT NOT NULL,
+        source_key TEXT NOT NULL,
+        PRIMARY KEY (session_id, kind, value)
+      )
+    `);
+
   }
 
 
@@ -351,6 +375,167 @@ export class OAuthTokenStore extends DurableObject {
          AND lease_expires_at_ms > ? RETURNING event_id`,
       eventId, leaseToken, Date.now(),
     ).toArray().length === 1);
+  }
+
+
+  #stanPreflightMigracji(wpis) {
+    if (!wpis) return null;
+    let counts;
+    try { counts = JSON.parse(wpis.counts_json); } catch { throw new Error('Nieprawidłowy raport preflightu migracji.'); }
+    if (!counts || typeof counts !== 'object' || Array.isArray(counts)) {
+      throw new Error('Nieprawidłowy raport preflightu migracji.');
+    }
+    return {
+      session_id: wpis.session_id,
+      broadcaster_id: wpis.broadcaster_id,
+      expires_at_ms: wpis.expires_at_ms,
+      links_cursor: wpis.links_cursor,
+      subscriptions_cursor: wpis.subscriptions_cursor,
+      links_complete: wpis.links_complete === 1,
+      subscriptions_complete: wpis.subscriptions_complete === 1,
+      complete: wpis.links_complete === 1 && wpis.subscriptions_complete === 1,
+      counts,
+    };
+  }
+
+  async utworzPreflightMigracji({ broadcasterId, now = Date.now(), ttlMs = 24 * 60 * 60 * 1000 }) {
+    if (typeof broadcasterId !== 'string' || !/^[0-9]{1,32}$/.test(broadcasterId)
+      || !Number.isSafeInteger(now) || now < 0
+      || !Number.isSafeInteger(ttlMs) || ttlMs < 60_000 || ttlMs > 24 * 60 * 60 * 1000) {
+      throw new TypeError('Nieprawidłowe parametry sesji preflightu migracji.');
+    }
+    const sessionId = crypto.randomUUID();
+    const counts = {
+      links_seen: 0, links_valid: 0, links_skipped: 0,
+      links_duplicates: 0, subscriptions_seen: 0, subscriptions_valid: 0,
+      subscriptions_skipped: 0, errors: [], errors_truncated: false,
+    };
+    return this.ctx.storage.transactionSync(() => {
+      this.sql.exec(
+        'DELETE FROM migration_preflight_ids WHERE session_id IN (SELECT session_id FROM migration_preflight_sessions WHERE expires_at_ms <= ?)',
+        now,
+      );
+      this.sql.exec('DELETE FROM migration_preflight_sessions WHERE expires_at_ms <= ?', now);
+      this.sql.exec(
+        'INSERT INTO migration_preflight_sessions (session_id, broadcaster_id, created_at_ms, expires_at_ms, links_cursor, subscriptions_cursor, links_complete, subscriptions_complete, counts_json) VALUES (?, ?, ?, ?, NULL, NULL, 0, 0, ?)',
+        sessionId, broadcasterId, now, now + ttlMs, JSON.stringify(counts),
+      );
+      return this.#stanPreflightMigracji({
+        session_id: sessionId, broadcaster_id: broadcasterId, created_at_ms: now,
+        expires_at_ms: now + ttlMs, links_cursor: null, subscriptions_cursor: null,
+        links_complete: 0, subscriptions_complete: 0, counts_json: JSON.stringify(counts),
+      });
+    });
+  }
+
+  async pobierzPreflightMigracji({ broadcasterId, sessionId, now = Date.now() }) {
+    if (typeof broadcasterId !== 'string' || !/^[0-9]{1,32}$/.test(broadcasterId)
+      || typeof sessionId !== 'string' || !/^[0-9a-f-]{36}$/i.test(sessionId)
+      || !Number.isSafeInteger(now) || now < 0) return null;
+    const wpis = this.sql.exec(
+      'SELECT session_id, broadcaster_id, expires_at_ms, links_cursor, subscriptions_cursor, links_complete, subscriptions_complete, counts_json FROM migration_preflight_sessions WHERE session_id = ? AND broadcaster_id = ? AND expires_at_ms > ?',
+      sessionId, broadcasterId, now,
+    ).toArray()[0];
+    return this.#stanPreflightMigracji(wpis);
+  }
+
+  async zapiszStronePreflightMigracji({
+    broadcasterId, sessionId, kind, inputCursor = null, nextCursor = null,
+    complete, summary, identifiers = [], now = Date.now(),
+  }) {
+    if (typeof broadcasterId !== 'string' || !/^[0-9]{1,32}$/.test(broadcasterId)
+      || typeof sessionId !== 'string' || !/^[0-9a-f-]{36}$/i.test(sessionId)
+      || !['links', 'subscriptions'].includes(kind)
+      || (inputCursor !== null && (typeof inputCursor !== 'string' || !inputCursor || inputCursor.length > 2048))
+      || (nextCursor !== null && (typeof nextCursor !== 'string' || !nextCursor || nextCursor.length > 2048))
+      || typeof complete !== 'boolean' || (complete && nextCursor !== null)
+      || !summary || typeof summary !== 'object' || Array.isArray(summary)
+      || !Array.isArray(summary.errors) || summary.errors.length > 50
+      || !Array.isArray(identifiers) || identifiers.length > 12
+      || !Number.isSafeInteger(now) || now < 0) {
+      throw new TypeError('Nieprawidłowe dane strony preflightu migracji.');
+    }
+    if (kind !== 'links' && identifiers.length) throw new TypeError('Identyfikatory są dozwolone tylko dla strony linków.');
+    for (const item of identifiers) {
+      if (!item || typeof item !== 'object'
+        || typeof item.source_key !== 'string' || !/^link:discord:\d{17,20}$/.test(item.source_key)
+        || typeof item.discord_user_id !== 'string' || !/^\d{17,20}$/.test(item.discord_user_id)
+        || typeof item.kick_user_id !== 'string' || !/^\d{1,32}$/.test(item.kick_user_id)) {
+        throw new TypeError('Nieprawidłowy identyfikator powiązania w preflight.');
+      }
+    }
+    for (const pole of ['seen', 'valid', 'skipped']) {
+      if (!Number.isSafeInteger(summary[pole]) || summary[pole] < 0) {
+        throw new TypeError('Nieprawidłowy licznik strony preflightu.');
+      }
+    }
+    return this.ctx.storage.transactionSync(() => {
+      const wpis = this.sql.exec(
+        'SELECT session_id, broadcaster_id, expires_at_ms, links_cursor, subscriptions_cursor, links_complete, subscriptions_complete, counts_json FROM migration_preflight_sessions WHERE session_id = ? AND broadcaster_id = ? AND expires_at_ms > ?',
+        sessionId, broadcasterId, now,
+      ).toArray()[0];
+      const state = this.#stanPreflightMigracji(wpis);
+      if (!state) return { status: 'expired' };
+      const cursorField = kind === 'links' ? 'links_cursor' : 'subscriptions_cursor';
+      const completeField = kind === 'links' ? 'links_complete' : 'subscriptions_complete';
+      if (state[completeField]) return { status: 'already_complete', state };
+      if (state[cursorField] !== inputCursor) return { status: 'cursor_conflict', state };
+      const counts = state.counts;
+      let duplicates = 0;
+      if (kind === 'links') {
+        for (const item of identifiers) {
+          const discord = this.sql.exec(
+            'SELECT source_key FROM migration_preflight_ids WHERE session_id = ? AND kind = ? AND value = ?',
+            sessionId, 'discord', item.discord_user_id,
+          ).toArray()[0];
+          const kick = this.sql.exec(
+            'SELECT source_key FROM migration_preflight_ids WHERE session_id = ? AND kind = ? AND value = ?',
+            sessionId, 'kick', item.kick_user_id,
+          ).toArray()[0];
+          if (discord || kick) {
+            duplicates++;
+            const reason = discord && kick ? 'duplicate_discord_and_kick_id'
+              : discord ? 'duplicate_discord_id' : 'duplicate_kick_id';
+            if (counts.errors.length < 50) counts.errors.push({ type: 'link', key: item.source_key, reason });
+            else counts.errors_truncated = true;
+            continue;
+          }
+          this.sql.exec(
+            'INSERT INTO migration_preflight_ids (session_id, kind, value, source_key) VALUES (?, ?, ?, ?)',
+            sessionId, 'discord', item.discord_user_id, item.source_key,
+          );
+          this.sql.exec(
+            'INSERT INTO migration_preflight_ids (session_id, kind, value, source_key) VALUES (?, ?, ?, ?)',
+            sessionId, 'kick', item.kick_user_id, item.source_key,
+          );
+        }
+        counts.links_seen += summary.seen;
+        counts.links_valid += summary.valid - duplicates;
+        counts.links_skipped += summary.skipped + duplicates;
+        counts.links_duplicates += duplicates;
+      } else {
+        counts.subscriptions_seen += summary.seen;
+        counts.subscriptions_valid += summary.valid;
+        counts.subscriptions_skipped += summary.skipped;
+      }
+      for (const error of summary.errors) {
+        if (counts.errors.length < 50) counts.errors.push(error);
+        else counts.errors_truncated = true;
+      }
+      this.sql.exec(
+        `UPDATE migration_preflight_sessions
+         SET ${kind === 'links' ? 'links_cursor' : 'subscriptions_cursor'} = ?,
+             ${kind === 'links' ? 'links_complete' : 'subscriptions_complete'} = ?,
+             counts_json = ?
+         WHERE session_id = ? AND broadcaster_id = ?`,
+        nextCursor, complete ? 1 : 0, JSON.stringify(counts), sessionId, broadcasterId,
+      );
+      const updated = this.sql.exec(
+        'SELECT session_id, broadcaster_id, expires_at_ms, links_cursor, subscriptions_cursor, links_complete, subscriptions_complete, counts_json FROM migration_preflight_sessions WHERE session_id = ?',
+        sessionId,
+      ).toArray()[0];
+      return { status: 'ok', duplicates, state: this.#stanPreflightMigracji(updated) };
+    });
   }
 
   async pobierzStanCutoveru(broadcasterId) {
