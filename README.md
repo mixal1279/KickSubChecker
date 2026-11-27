@@ -51,6 +51,16 @@ Projekt ma dwie osobne części: `KickSubChecker.cjs` to bot Discord (Node.js), 
 5. Na serwerze Discord użyj `/config-rola` i wybierz rolę subskrybenta.
 6. Użytkownicy uruchamiają `/polacz-konto`, otwierają jednorazowy link i logują się do Kick. Nick jest pobierany bezpośrednio z autoryzowanego konta. `/moj-status` pokazuje status. `/sprawdz-suba` pozwala sprawdzić publicznie status nicku, ale nie wiąże go z użytkownikiem. Synchronizacja ról działa co 10 minut; administrator może użyć `/sprawdz-teraz`.
 
+## Syntetyczny test webhooków
+
+Aby lokalnie uruchomić testową symulację obsługiwanych eventów bez prawdziwych subskrypcji Kick:
+
+```bash
+npm run test:webhooks
+```
+
+Runner generuje tymczasową parę kluczy RSA, podpisuje testowe żądania i uruchamia kod Workera z atrapami KV oraz Durable Objects. Sprawdza nowe subskrypcje, odnowienia, gifty, deduplikację, błędny podpis, nieznany identyfikator subskrypcji, obcy kanał i nieobsługiwaną wersję eventu. Nie łączy się z Kick ani Cloudflare i nie zmienia żadnych danych staging/production. Test nie zastępuje potwierdzenia rzeczywistego dostarczenia webhooka przez Kick.
+
 ## API Workera
 - `GET /authorize?owner_token=...` — jednorazowy OAuth właściciela kanału; link generuje administrator.
 - `GET /authorize?link_token=...` — jednorazowy OAuth widza; link generuje `/polacz-konto`.
