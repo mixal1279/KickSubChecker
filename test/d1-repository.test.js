@@ -123,7 +123,7 @@ test('paginacja powiązań D1 używa stabilnego kursora keyset', async () => {
 
   assert.equal(page.length, 1);
   const query = db.wywolania[0];
-  assert.match(query.sql, /discord_user_id > \\?/);
+  assert.match(query.sql, /discord_user_id > \?/);
   assert.doesNotMatch(query.sql, /OFFSET/i);
   assert.deepEqual(query.args, ['12345', '23456', 1000]);
 });
