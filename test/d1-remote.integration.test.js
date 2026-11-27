@@ -1,6 +1,7 @@
 import './setup.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { utworzRepozytoriumD1 } from '../d1-repository.js';
 
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || '';
 const apiToken = process.env.CLOUDFLARE_API_TOKEN || '';
@@ -189,6 +190,87 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja i CASCADE', {
     );
     assert.equal(event.meta?.changes, 1);
     assert.equal(duplicate.meta?.changes, 0);
+
+    // Testujemy rzeczywistą metodę repozytorium na testowej D1, a nie tylko SQL fixture.
+    const adapterD1 = {
+      prepare(sql) {
+        return {
+          sql,
+          bind(...params) {
+            return {
+              sql, args: params,
+              async run() { return zapytaj(sql, params); },
+              async first() {
+                const wynik = await zapytaj(sql, params);
+                return wynik.results?.[0] || null;
+              },
+            };
+          },
+        };
+      },
+      async batch(polecenia) {
+        return batchuj(polecenia.map((polecenie) => ({
+          sql: polecenie.sql,
+          params: polecenie.args || [],
+        })));
+      },
+    };
+    const repoD1 = utworzRepozytoriumD1(adapterD1);
+    const concurrentEventId = `concurrent-${crypto.randomUUID()}`;
+    const rownolegle = await Promise.all([
+      repoD1.przejmijWebhook({
+        broadcasterId, eventId: concurrentEventId,
+        eventType: 'channel.subscription.new',
+      }),
+      repoD1.przejmijWebhook({
+        broadcasterId, eventId: concurrentEventId,
+        eventType: 'channel.subscription.new',
+      }),
+    ]);
+    assert.deepEqual(
+      rownolegle.map((wynik) => wynik.status).sort(),
+      ['acquired', 'processing'],
+      'Dokładnie jedna równoległa dostawa może przejąć webhook; druga musi dostać retryable processing.',
+    );
+    const wlascicielWebhooka = rownolegle.find((wynik) => wynik.status === 'acquired');
+    await repoD1.zakonczWebhook({
+      broadcasterId, eventId: concurrentEventId,
+      leaseToken: wlascicielWebhooka.leaseToken, subscriptions: [],
+    });
+    assert.deepEqual(
+      await repoD1.przejmijWebhook({
+        broadcasterId, eventId: concurrentEventId,
+        eventType: 'channel.subscription.new',
+      }),
+      { status: 'processed' },
+    );
+    assert.deepEqual(
+      await repoD1.przejmijWebhook({
+        broadcasterId, eventId: concurrentEventId,
+        eventType: 'channel.subscription.renewal',
+      }),
+      { status: 'conflict' },
+    );
+
+    const retryEventId = `retry-${crypto.randomUUID()}`;
+    const pierwszePrzejecie = await repoD1.przejmijWebhook({
+      broadcasterId, eventId: retryEventId,
+      eventType: 'channel.subscription.new',
+    });
+    assert.equal(pierwszePrzejecie.status, 'acquired');
+    assert.equal(await repoD1.oznaczWebhookNieudany({
+      broadcasterId, eventId: retryEventId,
+      leaseToken: pierwszePrzejecie.leaseToken,
+    }), true);
+    const ponownePrzejecie = await repoD1.przejmijWebhook({
+      broadcasterId, eventId: retryEventId,
+      eventType: 'channel.subscription.new',
+    });
+    assert.equal(ponownePrzejecie.status, 'acquired');
+    await repoD1.oznaczWebhookNieudany({
+      broadcasterId, eventId: retryEventId,
+      leaseToken: ponownePrzejecie.leaseToken,
+    });
 
     const leaseEventId = 'integration-lease-event';
     await zapytaj(
