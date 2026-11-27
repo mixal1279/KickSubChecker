@@ -37,11 +37,79 @@ function utworzEnv({
 
   let aktywnaBlokada = false;
   let tokenyWlasciciela = null;
+  const sesjePreflightu = new Map();
+  const magazynPreflightu = {
+    async utworzPreflightMigracji({ broadcasterId }) {
+      const sessionId = crypto.randomUUID();
+      const state = {
+        session_id: sessionId, broadcaster_id: broadcasterId,
+        expires_at_ms: Date.now() + 86_400_000,
+        links_cursor: null, subscriptions_cursor: null,
+        links_complete: false, subscriptions_complete: false, complete: false,
+        counts: {
+          links_seen: 0, links_valid: 0, links_skipped: 0, links_duplicates: 0,
+          subscriptions_seen: 0, subscriptions_valid: 0, subscriptions_skipped: 0,
+          errors: [], errors_truncated: false,
+        },
+        ids: { discord: new Map(), kick: new Map() },
+      };
+      sesjePreflightu.set(sessionId, state);
+      return structuredClone(state);
+    },
+    async pobierzPreflightMigracji({ broadcasterId, sessionId }) {
+      const state = sesjePreflightu.get(sessionId);
+      if (!state || state.broadcaster_id !== broadcasterId || state.expires_at_ms <= Date.now()) return null;
+      const { ids, ...publicState } = state;
+      return structuredClone(publicState);
+    },
+    async zapiszStronePreflightMigracji(args) {
+      const state = sesjePreflightu.get(args.sessionId);
+      if (!state || state.broadcaster_id !== args.broadcasterId || state.expires_at_ms <= Date.now()) return { status: 'expired' };
+      const cursorField = args.kind === 'links' ? 'links_cursor' : 'subscriptions_cursor';
+      const completeField = args.kind === 'links' ? 'links_complete' : 'subscriptions_complete';
+      if (state[completeField]) return { status: 'already_complete', state: await this.pobierzPreflightMigracji(args) };
+      if (state[cursorField] !== args.inputCursor) return { status: 'cursor_conflict', state: await this.pobierzPreflightMigracji(args) };
+      let duplicates = 0;
+      if (args.kind === 'links') {
+        for (const item of args.identifiers) {
+          const duplicateDiscord = state.ids.discord.has(item.discord_user_id);
+          const duplicateKick = state.ids.kick.has(item.kick_user_id);
+          if (duplicateDiscord || duplicateKick) {
+            duplicates++;
+            const reason = duplicateDiscord && duplicateKick ? 'duplicate_discord_and_kick_id'
+              : duplicateDiscord ? 'duplicate_discord_id' : 'duplicate_kick_id';
+            if (state.counts.errors.length < 50) state.counts.errors.push({ type: 'link', key: item.source_key, reason });
+            else state.counts.errors_truncated = true;
+            continue;
+          }
+          state.ids.discord.set(item.discord_user_id, item.source_key);
+          state.ids.kick.set(item.kick_user_id, item.source_key);
+        }
+        state.counts.links_seen += args.summary.seen;
+        state.counts.links_valid += args.summary.valid - duplicates;
+        state.counts.links_skipped += args.summary.skipped + duplicates;
+        state.counts.links_duplicates += duplicates;
+      } else {
+        state.counts.subscriptions_seen += args.summary.seen;
+        state.counts.subscriptions_valid += args.summary.valid;
+        state.counts.subscriptions_skipped += args.summary.skipped;
+      }
+      for (const error of args.summary.errors) {
+        if (state.counts.errors.length < 50) state.counts.errors.push(error);
+        else state.counts.errors_truncated = true;
+      }
+      state[cursorField] = args.nextCursor;
+      state[completeField] = args.complete;
+      state.complete = state.links_complete && state.subscriptions_complete;
+      return { status: 'ok', duplicates, state: await this.pobierzPreflightMigracji(args) };
+    },
+  };
   let stanCutoveru = null;
   let stanGlobalnyCutoveru = null;
   const env = {
     OAUTH_TOKENS: {
       getByName(nazwa) {
+        if (nazwa.startsWith('migration-preflight-')) return magazynPreflightu;
         if (nazwa === 'cutover-registry') {
           return {
             async pobierzGlobalnyStanCutoveru() {
@@ -140,8 +208,10 @@ function utworzEnv({
   return { env, dane, zapisyKv, wywolaniaD1, pobierzTokenyWlasciciela: () => tokenyWlasciciela, ustawStanCutoveru: (stan) => { stanCutoveru = stan; stanGlobalnyCutoveru = stan ? { ...stan } : null; }, ustawGlobalnyStanCutoveru: (stan) => { stanGlobalnyCutoveru = stan; } };
 }
 
-function utworzRequest() {
-  return new Request('https://worker.test/api/admin/migrate-kv?dry_run=true', {
+function utworzRequest(preflightId = null) {
+  const query = new URLSearchParams({ dry_run: 'true' });
+  if (preflightId) query.set('preflight_id', preflightId);
+  return new Request(`https://worker.test/api/admin/migrate-kv?${query}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${sekretAdmina}` },
   });
