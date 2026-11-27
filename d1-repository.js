@@ -471,7 +471,7 @@ export function utworzRepozytoriumD1(db) {
         `).bind(kanal, leaseToken, discord, kick, kanal, sourceKey),
       ]);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Idempotentny import powiązania (operacja ${i + 1})`));
-      const imported = Number(wyniki[2]?.results?.[0]?.imported ?? -1);
+      const imported = Number(wyniki[3]?.results?.[0]?.imported ?? -1);
       if (imported < 0) throw new Error('Utracono lease migracji podczas importu powiązania.');
       return imported === 1;
     },
