@@ -85,8 +85,10 @@ Poniższe kroki są instrukcją na przyszłość. **Nie zostały wykonane.** Sam
 3. Odczekać co najmniej 2 minuty od wdrożenia freeze, aby zakończyły się żądania rozpoczęte na poprzedniej wersji. Nie skracać tego czasu.
 4. Utrzymać freeze przez cały import. Import wymaga `MIGRATION_WRITE_FREEZE=true`; endpoint odrzuca import bez aktywnego freeze.
 5. Po freeze i odczekaniu ponownie wykonać **pełny dry-run wszystkich stron**. Zsumować liczniki z odpowiedzi i zachować raport każdej strony. Nie zdejmować freeze między stronami.
-6. **OBECNIE NO-GO: nie uruchamiać `dry_run=false` na produkcji.** Audyt z 2026-11-27 wykazał, że aktualny kod może zakończyć migrację i zapisać latch D1 mimo `links_skipped`, `links_conflicts` lub `subscriptions_skipped`. Najpierw trzeba poprawić ten warunek, zapewnić bezpieczne wznowienie po naprawie źródeł i dodać testy regresyjne. Zielone CI obecnej wersji nie pokrywa tych przypadków.
-7. Dopiero po wdrożeniu poprawki w kodzie, zielonym CI i osobnej zgodzie użytkownika można uruchamiać `POST /api/admin/migrate-kv?dry_run=false` z `ADMIN_API_SECRET`. Jedno żądanie przetwarza ograniczoną porcję (maksymalnie 16 kluczy KV). Powtarzać wywołanie bez cursorów dry-run, aż odpowiedź zwróci `complete=true`.
+6. **Kodowy bloker P1 został zaadresowany, ale produkcyjny cutover nadal ma status NO-GO do czasu zielonego CI dla dokładnego HEAD, przeglądu P2 i osobnej zgody użytkownika.** Migrator nie może zapisać `phase=completed`, zakończyć `migration_runs` ani ustawić latcha, jeśli `links_skipped`, `links_conflicts`, `subscriptions_skipped` lub utrwalone błędy są niezerowe.
+7. Gdy pełny skan wykryje problem, endpoint zwraca HTTP 409 z `blocked=true` i `needs_rescan=true`, zapisuje raport błędów w `counts_json` (maksymalnie 50 szczegółów; `errors_truncated=true` także blokuje cutover), wraca do początku fazy `links` i zachowuje istniejące markery idempotencji. Po poprawie źródeł w KV ponawianie endpointu rozpoczyna pełny rescan. Nie kasować markerów ani nie naprawiać ręcznie D1.
+8. Dry-run nadal wykrywa duplikaty tylko w bieżącej stronie. Nie traktować go jako globalnego dowodu braku duplikatów. UNIQUE w D1 wykrywa konflikty podczas importu, a migrator blokuje wtedy cutover. Powtarzać dry-run po freeze i zachować raport wszystkich stron.
+9. Dopiero po zielonym CI dla dokładnego SHA, zamknięciu lub zaakceptowaniu pozostałych ograniczeń audytu i osobnej zgodzie użytkownika można uruchamiać `POST /api/admin/migrate-kv?dry_run=false` z `ADMIN_API_SECRET`. Jedno żądanie przetwarza ograniczoną porcję (maksymalnie 16 kluczy KV). Powtarzać wywołanie bez cursorów dry-run, aż odpowiedź zwróci `complete=true` i wszystkie liczniki pominięć/konfliktów będą równe zero.
 8. Zachować pełne odpowiedzi, checkpointy, liczniki, konflikty i błędy. Nie resetować `migration_runs` ani `migration_items` ręcznie.
 9. Po ukończeniu importu migrator powinien weryfikować liczbę trwałych markerów i dane docelowe, a następnie zapisać nieodwracalny latch D1 w SQLite Durable Object oraz globalny rejestr instalacji. Dopiero potem zapisuje pomocniczy marker KV.
 10. Jeśli import nie dojdzie do końca lub wykryje jakiekolwiek niezaakceptowane pominięcie/konflikt, utrzymać freeze. Nie wznawiać zapisów KV i nie ustawiać `D1_ENABLED=false` jako „rollbacku”. Najpierw ustalić dokładny stan checkpointów, lease, markerów i latchy.
@@ -167,8 +169,9 @@ Wypełnić dopiero podczas przyszłej, jawnie zatwierdzonej operacji:
 ## Aktualny stan przygotowania
 
 - PR #1: otwarty, niescalony.
-- Ostatni znany HEAD przed aktualizacją tego dokumentu: `37c75485d706ba24f0cb72149f5c55ba69f2a5ad`.
-- Ostatni CI: run `46074716602` dla tego SHA, Node 24 i Node 18.17 — oba joby zakończone sukcesem. Ten run potwierdza testy, ale nie obejmuje jeszcze testów dla wykrytego P1.
+- HEAD podczas aktualizacji: `3aab8407fa28db8994f4093be0949a9f195f8d15` (stan może się zmienić po kolejnych poprawkach).
+- CI dla tego HEAD: run `46076347660` oczekuje na wykonanie; wcześniejszy run `46076327085` został anulowany przy aktualizacji PR.
+- P1: poprawka kodu i testy regresyjne są dodane; nie uznawać ich za zweryfikowane do czasu zielonego CI dla dokładnego HEAD.
 - Staging: niedostępny i nieuruchamiany.
 - Produkcyjny deploy / migracja / zmiana `D1_ENABLED`: niewykonane.
 - Prawdziwe operacje webhooków Kick: niewykonane.
