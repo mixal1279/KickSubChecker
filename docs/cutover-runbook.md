@@ -63,7 +63,7 @@ curl --fail-with-body -X POST "$WORKER_URL/api/admin/migrate-kv?dry_run=true" \
 
 Przy kolejnych stronach dodać wyłącznie cursory i flagi zwrócone przez poprzednią odpowiedź. Nie wymyślać ani nie modyfikować cursorów ręcznie.
 
-Ważne ograniczenie raportu: kontrola duplikatów dry-run ma zakres bieżącej strony (`duplicate_check_scope=current_page`). Nie jest globalnym dowodem braku konfliktów. Globalną ochronę zapewniają ograniczenia UNIQUE i walidacja podczas importu. Dry-run nie gwarantuje więc, że import nie napotka konfliktu.
+Ważne ograniczenia raportu: kontrola duplikatów dry-run ma zakres bieżącej strony (`duplicate_check_scope=current_page`), a tablica `errors` obejmuje tylko bieżące żądanie. Nie jest to globalny dowód braku konfliktów ani kompletny raport błędów z całego skanu. Ograniczenia UNIQUE mogą wykryć konflikt dopiero podczas importu. **Wykonaj pełny dry-run ponownie po włączeniu freeze i odczekaniu na zakończenie wcześniejszych żądań.** Tylko ten drugi przebieg opisuje zamrożony zbiór danych, który będzie importowany.
 
 **Warunki akceptacji dry-run:**
 - [ ] broadcaster ID jest zgodny;
@@ -84,12 +84,14 @@ Poniższe kroki są instrukcją na przyszłość. **Nie zostały wykonane.** Sam
 2. Włączyć `MIGRATION_WRITE_FREEZE=true` i wdrożyć konfigurację freeze. Freeze blokuje webhooki, callbacki OAuth, tworzenie nowych linków i rejestrację eventów kodem 503; odczyty mogą pozostać dostępne.
 3. Odczekać co najmniej 2 minuty od wdrożenia freeze, aby zakończyły się żądania rozpoczęte na poprzedniej wersji. Nie skracać tego czasu.
 4. Utrzymać freeze przez cały import. Import wymaga `MIGRATION_WRITE_FREEZE=true`; endpoint odrzuca import bez aktywnego freeze.
-5. Uruchamiać `POST /api/admin/migrate-kv?dry_run=false` z `ADMIN_API_SECRET`. Jedno żądanie przetwarza ograniczoną porcję (maksymalnie 16 kluczy KV). Powtarzać wywołanie bez cursorów dry-run, aż odpowiedź zwróci `complete=true`.
-6. Zachować pełne odpowiedzi, checkpointy, liczniki, konflikty i błędy. Nie resetować `migration_runs` ani `migration_items` ręcznie.
-7. Po ukończeniu importu migrator weryfikuje liczbę trwałych markerów względem liczników i zapisuje nieodwracalny latch D1 w SQLite Durable Object oraz globalny rejestr instalacji. Dopiero potem zapisuje pomocniczy marker KV.
-8. Jeśli import nie dojdzie do końca, utrzymać freeze. Nie wznawiać zapisów KV i nie ustawiać `D1_ENABLED=false` jako „rollbacku”. Najpierw ustalić dokładny stan checkpointów, lease, markerów i latchy.
-9. Po potwierdzeniu kompletności wykonać jedno kontrolowane przełączenie: `D1_ENABLED=true` oraz `MIGRATION_WRITE_FREEZE=false`. Nie zdejmować freeze wcześniej i nie rozdzielać tych zmian na niekontrolowane etapy.
-10. Po przełączeniu Worker wymaga zgodnego latcha/rejestru DO. Brak bindingu, niezgodny kanał lub niekompletny stan blokuje ruch fail-closed — nie wolno obchodzić tej ochrony.
+5. Po freeze i odczekaniu ponownie wykonać **pełny dry-run wszystkich stron**. Zsumować liczniki z odpowiedzi i zachować raport każdej strony. Nie zdejmować freeze między stronami.
+6. **OBECNIE NO-GO: nie uruchamiać `dry_run=false` na produkcji.** Audyt z 2026-11-27 wykazał, że aktualny kod może zakończyć migrację i zapisać latch D1 mimo `links_skipped`, `links_conflicts` lub `subscriptions_skipped`. Najpierw trzeba poprawić ten warunek, zapewnić bezpieczne wznowienie po naprawie źródeł i dodać testy regresyjne. Zielone CI obecnej wersji nie pokrywa tych przypadków.
+7. Dopiero po wdrożeniu poprawki w kodzie, zielonym CI i osobnej zgodzie użytkownika można uruchamiać `POST /api/admin/migrate-kv?dry_run=false` z `ADMIN_API_SECRET`. Jedno żądanie przetwarza ograniczoną porcję (maksymalnie 16 kluczy KV). Powtarzać wywołanie bez cursorów dry-run, aż odpowiedź zwróci `complete=true`.
+8. Zachować pełne odpowiedzi, checkpointy, liczniki, konflikty i błędy. Nie resetować `migration_runs` ani `migration_items` ręcznie.
+9. Po ukończeniu importu migrator powinien weryfikować liczbę trwałych markerów i dane docelowe, a następnie zapisać nieodwracalny latch D1 w SQLite Durable Object oraz globalny rejestr instalacji. Dopiero potem zapisuje pomocniczy marker KV.
+10. Jeśli import nie dojdzie do końca lub wykryje jakiekolwiek niezaakceptowane pominięcie/konflikt, utrzymać freeze. Nie wznawiać zapisów KV i nie ustawiać `D1_ENABLED=false` jako „rollbacku”. Najpierw ustalić dokładny stan checkpointów, lease, markerów i latchy.
+11. Po potwierdzeniu kompletności wykonać jedno kontrolowane przełączenie: `D1_ENABLED=true` oraz `MIGRATION_WRITE_FREEZE=false`. Nie zdejmować freeze wcześniej i nie rozdzielać tych zmian na niekontrolowane etapy.
+12. Po przełączeniu Worker wymaga zgodnego latcha/rejestru DO. Brak bindingu, niezgodny kanał lub niekompletny stan blokuje ruch fail-closed — nie wolno obchodzić tej ochrony.
 
 Podczas importu odświeżenie tokena właściciela może być potrzebne, jeśli token wygaśnie. W odróżnieniu od dry-run ścieżka importu może odświeżyć token i zapisać nową parę w SQLite Durable Object. To oczekiwany, ograniczony efekt uboczny importu, ale nie powód do ponownej autoryzacji Kick.
 
@@ -101,7 +103,9 @@ Nie uznawać samego `success=true` za wystarczający dowód. Protokół powinien
 - [ ] `complete=true` i `phase=completed`;
 - [ ] `links_seen`, `links_valid`, `links_imported`, `links_skipped`, `links_conflicts`;
 - [ ] `subscriptions_seen`, `subscriptions_valid`, `subscriptions_imported`, `subscriptions_skipped`;
-- [ ] `errors=[]` lub każda pozycja ma osobną, zaakceptowaną decyzję;
+- [ ] `links_skipped=0`, `links_conflicts=0` i `subscriptions_skipped=0`; żaden pominięty rekord nie może zniknąć z protokołu;
+- [ ] `errors=[]` dla wszystkich stron, a nie tylko ostatniej odpowiedzi;
+- [ ] liczby rekordów biznesowych w `account_links` i `subscriptions` są zgodne z oczekiwanym zbiorem, nie tylko z liczbą markerów `migration_items`;
 - [ ] trwała liczba markerów migracji zgadza się z liczbą rekordów importowanych przez migrator;
 - [ ] powiązania są unikalne po Discord ID i stabilnym Kick User ID;
 - [ ] subskrypcje są rozpoznawane po stabilnym Kick User ID i bieżącym nicku;
@@ -163,8 +167,8 @@ Wypełnić dopiero podczas przyszłej, jawnie zatwierdzonej operacji:
 ## Aktualny stan przygotowania
 
 - PR #1: otwarty, niescalony.
-- Ostatni znany HEAD: `deb86e409565416f3880b55339e7737ba3afd91a`.
-- CI dla tego SHA: run `46074499889`, Node 24 i Node 18.17 — oba joby zakończone sukcesem.
+- Ostatni znany HEAD przed aktualizacją tego dokumentu: `37c75485d706ba24f0cb72149f5c55ba69f2a5ad`.
+- Ostatni CI: run `46074716602` dla tego SHA, Node 24 i Node 18.17 — oba joby zakończone sukcesem. Ten run potwierdza testy, ale nie obejmuje jeszcze testów dla wykrytego P1.
 - Staging: niedostępny i nieuruchamiany.
 - Produkcyjny deploy / migracja / zmiana `D1_ENABLED`: niewykonane.
 - Prawdziwe operacje webhooków Kick: niewykonane.
