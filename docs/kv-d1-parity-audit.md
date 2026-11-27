@@ -156,6 +156,20 @@ Aktualne testy migratora obejmują udany import, wznowienie po awarii checkpoint
 4. sprawdza, że błędy z wcześniejszych stron pozostają widoczne w raporcie końcowym;
 5. naprawia odrzucony rekord i wznawia pełną walidację bez ręcznych zmian w D1.
 
+### Remediacja P1 — kod i testy dodane
+
+W commicie `0f349698c8be9c4ddac9147eb9560cf3581a4f7f` i kolejnych poprawkach testów:
+
+- finalizacja i zapis latcha są blokowane, jeśli którykolwiek z liczników `links_skipped`, `links_conflicts`, `subscriptions_skipped` jest niezerowy albo raport zawiera błędy;
+- błędy z poprzednich stron są przenoszone w `counts_json`, z limitem 50 szczegółów i jawnym `errors_truncated`; samo przekroczenie limitu również blokuje cutover;
+- pełny skan zakończony błędami zapisuje checkpoint z `scan_blocked=true`, fazą `links` i pustym kursorem; kolejna próba rozpoczyna pełny rescan po poprawie KV;
+- już poprawnie zaimportowane rekordy pozostają chronione przez `migration_items`; ponowny skan nie wymaga kasowania markerów ani ręcznych zmian D1;
+- wznowienie ze starego checkpointu `phase=completed` ponownie sprawdza liczniki i nie zapisuje latcha, jeśli raport jest niekompletny;
+- dodano testy handlera z błędem na wcześniejszej stronie, blokadą latcha i naprawą KV oraz test integracyjny rzeczywistej testowej D1.
+
+**P1 w aktualnym kodzie: naprawiony, oczekuje na zielone CI.** P2 dotyczący globalnego zakresu duplicate-check w dry-run pozostaje otwarty. Import nadal egzekwuje UNIQUE w D1, a konflikt importu zatrzymuje finalizację; raport dry-run nie jest jednak globalnym dowodem braku duplikatów.
+
+
 ### Decyzje i ograniczenia
 
 - Brak stagingu pozostaje zaakceptowanym ograniczeniem infrastrukturalnym; nie udajemy, że test lokalny jest testem stagingowym.
