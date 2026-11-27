@@ -114,6 +114,54 @@ function utworzEnv({ freeze = 'false', awariaZapisu = false } = {}) {
   };
 }
 
+function wlaczD1(env, { uniqueConflict = false } = {}) {
+  const poprzedniGetByName = env.OAUTH_TOKENS.getByName.bind(env.OAUTH_TOKENS);
+  env.OAUTH_TOKENS.getByName = (nazwa) => {
+    if (nazwa === 'cutover-registry') {
+      return {
+        async pobierzGlobalnyStanCutoveru() {
+          return { broadcaster_id: '123456789', backend: 'd1' };
+        },
+      };
+    }
+    if (nazwa === 'cutover-123456789') {
+      return {
+        async pobierzStanCutoveru(id) {
+          assert.equal(id, '123456789');
+          return 'd1';
+        },
+      };
+    }
+    return poprzedniGetByName(nazwa);
+  };
+  const operacje = [];
+  env.D1_ENABLED = 'true';
+  env.DB = {
+    prepare(sql) {
+      return {
+        sql,
+        bind(...args) {
+          return {
+            sql, args,
+            async run() {
+              operacje.push({ typ: 'run', sql, args });
+              return { success: true, meta: { changes: 0 } };
+            },
+          };
+        },
+      };
+    },
+    async batch(polecenia) {
+      operacje.push({ typ: 'batch', polecenia });
+      if (uniqueConflict) {
+        throw new Error('UNIQUE constraint failed: account_links.broadcaster_id, account_links.kick_user_id');
+      }
+      return polecenia.map(() => ({ success: true, meta: { changes: 1 } }));
+    },
+  };
+  env.d1Operacje = operacje;
+}
+
 function request(path, method = 'GET') {
   return new Request(`https://worker.test${path}`, { method });
 }
@@ -358,4 +406,36 @@ test('callback akceptuje wyłącznie GET', async () => {
   assert.equal(response.status, 405);
   assert.equal(response.headers.get('Allow'), 'GET');
   assert.equal(env.zdarzenia.length, 0);
+});
+test('callback OAuth widza zapisuje powiązanie przez D1', async () => {
+  const env = utworzEnv();
+  wlaczD1(env);
+  await dodajState(env, { owner: false, discord_id: '123456789012345678' });
+  await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
+    ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
+    : odpowiedzKick({ data: [{ user_id: '987654321', username: 'LinkedD1User' }] }), async () => {
+    const response = await worker.fetch(request(`/callback?code=${code}&state=${state}`), env);
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /Połączono konto Kick @linkedd1user/);
+  });
+  const batch = env.d1Operacje.find(x => x.typ === 'batch');
+  assert.ok(batch);
+  assert.match(batch.polecenia[0].sql, /DELETE FROM account_links/);
+  assert.match(batch.polecenia[1].sql, /INSERT INTO account_links/);
+  assert.deepEqual(batch.polecenia[1].args.slice(0, 4), [
+    '123456789', '123456789012345678', '987654321', 'linkedd1user',
+  ]);
+});
+
+test('callback OAuth D1 mapuje konflikt unikalnego Kick User ID na HTTP 409', async () => {
+  const env = utworzEnv();
+  wlaczD1(env, { uniqueConflict: true });
+  await dodajState(env, { owner: false, discord_id: '123456789012345678' });
+  await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
+    ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
+    : odpowiedzKick({ data: [{ user_id: '987654321', username: 'AlreadyLinked' }] }), async () => {
+    const response = await worker.fetch(request(`/callback?code=${code}&state=${state}`), env);
+    assert.equal(response.status, 409);
+  });
+  assert.ok(env.d1Operacje.some(x => x.typ === 'batch'));
 });
