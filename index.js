@@ -1154,7 +1154,226 @@ async function handleApi(request, env) {
             errors: [], errors_truncated: false,
           };
         }
-        const magazynPreflightu = magazynPreflightMigracji(env, owner.user_id);
+        const raport = {
+          dry_run: false, broadcaster_id: owner.user_id,
+          links_seen: counts.links_seen ?? 0,
+          links_valid: counts.links_valid ?? 0,
+          links_imported: counts.links_imported ?? 0,
+          links_skipped: counts.links_skipped ?? 0,
+          links_conflicts: counts.links_conflicts ?? 0,
+          subscriptions_seen: counts.subscriptions_seen ?? 0,
+          subscriptions_valid: counts.subscriptions_valid ?? 0,
+          subscriptions_imported: counts.subscriptions_imported ?? 0,
+          subscriptions_skipped: counts.subscriptions_skipped ?? 0,
+          errors: Array.isArray(counts.errors) ? [...counts.errors] : [],
+          errors_truncated: counts.errors_truncated === true,
+        };
+        if (raport.errors.length > 50) throw new Error('Nieprawidłowy raport błędów migracji.');
+        const dodajBlad = (typ, key, reason) => {
+          if (raport.errors.length < 50) raport.errors.push({ type: typ, key, reason });
+          else raport.errors_truncated = true;
+        };
+        // Czysty checkpoint completed wymaga wyłącznie finalizacji. Jeśli zawiera błędy,
+        // poniższa gałąź wraca do pełnego skanu, aby nie zatwierdzić niekompletnych danych.
+        if (stan.phase === 'completed') {
+          const nierozliczone = raport.links_skipped > 0 || raport.links_conflicts > 0
+            || raport.subscriptions_skipped > 0 || raport.errors.length > 0 || raport.errors_truncated;
+          if (nierozliczone) {
+            const zapisano = await repo.zapiszPostepMigracji({
+              broadcasterId: owner.user_id, leaseToken, phase: 'links', cursor: null,
+              counts: {
+                ...counts, scan_blocked: true,
+                errors: raport.errors, errors_truncated: raport.errors_truncated,
+              },
+              teraz: Date.now(), leaseMs: 240_000,
+            });
+            if (!zapisano) return json({ error: 'migration_lease_lost' }, 409);
+            return json({
+              success: false, complete: false, blocked: true, needs_rescan: true,
+              phase: 'links', has_more: false, processed_this_request: 0, ...raport,
+            }, 409);
+          }
+          const trwaleZaimportowane = await repo.policzElementyMigracji({ broadcasterId: owner.user_id });
+          const oczekiwaneLinki = raport.links_valid - raport.links_conflicts;
+          if (
+            oczekiwaneLinki < 0
+            || trwaleZaimportowane.links !== oczekiwaneLinki
+            || trwaleZaimportowane.subscriptions !== raport.subscriptions_valid
+          ) {
+            throw new Error('Niezgodność liczby zaimportowanych rekordów KV i trwałych markerów D1.');
+          }
+          raport.links_imported = trwaleZaimportowane.links;
+          raport.subscriptions_imported = trwaleZaimportowane.subscriptions;
+          const zakonczono = await repo.zakonczMigracje({
+            broadcasterId: owner.user_id, leaseToken, teraz: Date.now(),
+          });
+          if (!zakonczono) return json({ error: 'migration_lease_lost' }, 409);
+          await oznaczWymaganyBackendD1(env, owner.user_id);
+          return json({
+            success: true, complete: true, phase: 'completed',
+            has_more: false, processed_this_request: 0, ...raport,
+          });
+        }
+
+        const phase = stan.phase;
+        const prefix = phase === 'links' ? 'link:discord:' : 'sub:';
+        // 16 rekordów × (odczyt KV + jeden D1 batch) + operacje stałe
+        // zostawiają margines do limitu 50 subrequests na Worker invocation w planie Free.
+        const pageLimit = 16;
+        const page = await env.SUBS_KV.list({
+          prefix, cursor: stan.cursor || undefined, limit: pageLimit,
+        });
+        if (
+          !page || !Array.isArray(page.keys) || page.keys.length > pageLimit
+          || typeof page.list_complete !== 'boolean'
+          || (!page.list_complete && (
+            typeof page.cursor !== 'string' || !page.cursor || page.cursor.length > 2048
+          ))
+        ) {
+          throw new Error('KV zwróciło niekompletną lub nieprawidłową stronę migracji.');
+        }
+
+        if (phase === 'links') {
+          for (const key of page.keys) {
+            raport.links_seen++;
+            const record = await env.SUBS_KV.get(key.name, 'json');
+            const discordIdZKlucza = key.name.slice('link:discord:'.length);
+            const discordId = String(record?.discord_id || '');
+            const kickId = String(record?.kick_user_id || '');
+            const username = record?.username;
+            if (
+              !/^\d{17,20}$/.test(discordIdZKlucza)
+              || discordId !== discordIdZKlucza
+              || !/^\d{17,20}$/.test(discordId)
+              || !/^[0-9]{1,32}$/.test(kickId)
+              || typeof username !== 'string' || !USERNAME_RE.test(username)
+            ) {
+              raport.links_skipped++;
+              dodajBlad('link', key.name, 'invalid_record');
+              continue;
+            }
+            raport.links_valid++;
+            try {
+              const nowy = await repo.importujPowiazanieMigracja({
+                broadcasterId: owner.user_id, sourceKey: key.name,
+                discordUserId: discordId, kickUserId: kickId, kickUsername: username, leaseToken,
+              });
+              if (nowy) {
+                raport.links_imported++;
+              } else {
+                raport.links_skipped++;
+                raport.links_conflicts++;
+                dodajBlad('link', key.name, 'unique_conflict');
+              }
+            } catch (error) {
+              if (/UNIQUE|constraint/i.test(String(error.message))) {
+                raport.links_skipped++;
+                raport.links_conflicts++;
+                dodajBlad('link', key.name, 'unique_conflict');
+              } else {
+                throw error;
+              }
+            }
+          }
+        } else {
+          for (const key of page.keys) {
+            if (key.name.startsWith('sub:user_id:')) continue;
+            raport.subscriptions_seen++;
+            const record = await env.SUBS_KV.get(key.name, 'json');
+            const expiry = Date.parse(record?.expires_at || '');
+            const username = record?.username;
+            const expectedKey = typeof username === 'string' ? `sub:${username.toLowerCase()}` : '';
+            const kickId = record?.user_id == null || record.user_id === '' ? null : String(record.user_id);
+            if (
+              typeof username !== 'string' || !USERNAME_RE.test(username)
+              || key.name !== expectedKey
+              || !Number.isSafeInteger(expiry) || expiry <= 0
+              || (kickId !== null && !/^[0-9]{1,32}$/.test(kickId))
+            ) {
+              raport.subscriptions_skipped++;
+              dodajBlad('subscription', key.name, 'invalid_record');
+              continue;
+            }
+            raport.subscriptions_valid++;
+            try {
+              const nowa = await repo.importujSubskrypcjeMigracja({
+                broadcasterId: owner.user_id, sourceKey: key.name,
+                kickUserId: kickId, kickUsername: username, expiresAtMs: expiry,
+                source: ['channel.subscription.new', 'channel.subscription.renewal', 'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'].includes(record.source) ? record.source : 'admin',
+                leaseToken,
+              });
+              if (nowa) raport.subscriptions_imported++;
+            } catch (error) {
+              throw error;
+            }
+          }
+        }
+
+        let nextPhase = phase;
+        let nextCursor = page.list_complete ? null : page.cursor;
+        if (phase === 'links' && page.list_complete) {
+          nextPhase = 'subscriptions';
+          nextCursor = null;
+        }
+        const zakonczone = phase === 'subscriptions' && page.list_complete;
+        const nierozliczone = raport.links_skipped > 0 || raport.links_conflicts > 0
+          || raport.subscriptions_skipped > 0 || raport.errors.length > 0 || raport.errors_truncated;
+        const zablokowane = zakonczone && nierozliczone;
+        if (zakonczone && !zablokowane) {
+          const trwaleZaimportowane = await repo.policzElementyMigracji({ broadcasterId: owner.user_id });
+          const oczekiwaneLinki = raport.links_valid - raport.links_conflicts;
+          if (
+            oczekiwaneLinki < 0
+            || trwaleZaimportowane.links !== oczekiwaneLinki
+            || trwaleZaimportowane.subscriptions !== raport.subscriptions_valid
+          ) {
+            throw new Error('Niezgodność liczby zaimportowanych rekordów KV i trwałych markerów D1.');
+          }
+          raport.links_imported = trwaleZaimportowane.links;
+          raport.subscriptions_imported = trwaleZaimportowane.subscriptions;
+        }
+        const zapisano = await repo.zapiszPostepMigracji({
+          broadcasterId: owner.user_id, leaseToken,
+          phase: zablokowane ? 'links' : (zakonczone ? 'completed' : nextPhase),
+          cursor: zablokowane ? null : nextCursor,
+          counts: {
+            links_seen: raport.links_seen, links_valid: raport.links_valid,
+            links_imported: raport.links_imported, links_skipped: raport.links_skipped,
+            links_conflicts: raport.links_conflicts,
+            subscriptions_seen: raport.subscriptions_seen,
+            subscriptions_valid: raport.subscriptions_valid,
+            subscriptions_imported: raport.subscriptions_imported,
+            subscriptions_skipped: raport.subscriptions_skipped,
+            errors: raport.errors,
+            errors_truncated: raport.errors_truncated,
+            scan_blocked: zablokowane,
+          },
+          teraz: Date.now(), leaseMs: 240_000,
+        });
+        if (!zapisano) return json({ error: 'migration_lease_lost' }, 409);
+        if (zakonczone && !zablokowane) {
+          const zakonczono = await repo.zakonczMigracje({
+            broadcasterId: owner.user_id, leaseToken, teraz: Date.now(),
+          });
+          if (!zakonczono) return json({ error: 'migration_lease_lost' }, 409);
+          await oznaczWymaganyBackendD1(env, owner.user_id);
+        }
+        return json({
+          success: true, complete: zakonczone && !zablokowane,
+          blocked: zablokowane, needs_rescan: zablokowane,
+          phase: zablokowane ? 'links' : (zakonczone ? 'completed' : nextPhase),
+          has_more: !zakonczone,
+          processed_this_request: page.keys.length,
+          ...raport,
+        }, zablokowane ? 409 : 200);
+      } finally {
+        await repo.zwolnijMigracje({
+          broadcasterId: owner.user_id, leaseToken, teraz: Date.now(),
+        }).catch((error) => console.error('Zwolnienie blokady migracji:', error.message));
+      }
+    }
+
+    const magazynPreflightu = magazynPreflightMigracji(env, owner.user_id);
     let preflight = preflightId
       ? await magazynPreflightu.pobierzPreflightMigracji({
         broadcasterId: owner.user_id, sessionId: preflightId,
@@ -1204,9 +1423,7 @@ async function handleApi(request, env) {
             continue;
           }
           summary.valid++;
-          identifiers.push({
-            source_key: key.name, discord_user_id: discordId, kick_user_id: kickId,
-          });
+          identifiers.push({ source_key: key.name, discord_user_id: discordId, kick_user_id: kickId });
         } else {
           const expiry = Date.parse(record?.expires_at || '');
           const username = record?.username;
@@ -1226,14 +1443,9 @@ async function handleApi(request, env) {
         }
       }
       const result = await magazynPreflightu.zapiszStronePreflightMigracji({
-        broadcasterId: owner.user_id,
-        sessionId: preflight.session_id,
-        kind,
-        inputCursor,
-        nextCursor: page.list_complete ? null : page.cursor,
-        complete: page.list_complete,
-        summary,
-        identifiers,
+        broadcasterId: owner.user_id, sessionId: preflight.session_id, kind,
+        inputCursor, nextCursor: page.list_complete ? null : page.cursor,
+        complete: page.list_complete, summary, identifiers,
       });
       if (!result || !['ok', 'already_complete'].includes(result.status)) return result || { status: 'failed' };
       preflight = result.state || preflight;
@@ -1260,19 +1472,14 @@ async function handleApi(request, env) {
       && preflightCounts.errors.length === 0
       && preflightCounts.errors_truncated === false;
     return json({
-      dry_run: true,
-      broadcaster_id: owner.user_id,
-      preflight_id: preflight.session_id,
-      preflight_expires_at_ms: preflight.expires_at_ms,
+      dry_run: true, broadcaster_id: owner.user_id,
+      preflight_id: preflight.session_id, preflight_expires_at_ms: preflight.expires_at_ms,
       ...preflightCounts,
       links_complete: preflight.links_complete,
       subscriptions_complete: preflight.subscriptions_complete,
-      complete: preflight.complete,
-      has_more: !preflight.complete,
-      cutover_ready: ready,
-      counts_scope: 'global',
-      duplicate_check_scope: 'global',
-      duplicate_check_method: 'durable_object_sqlite',
+      complete: preflight.complete, has_more: !preflight.complete,
+      cutover_ready: ready, counts_scope: 'global',
+      duplicate_check_scope: 'global', duplicate_check_method: 'durable_object_sqlite',
     });
   }
   if (url.pathname === '/api/links') {
