@@ -28,11 +28,41 @@ function utworzEnv() {
     ['kick:webhook:subscription_ids', JSON.stringify(identyfikatory)],
   ]);
   const zapisy = [];
+  const webhooki = new Map();
   return {
     zapisy,
     KICK_BROADCASTER_ID: broadcasterId,
     OAUTH_TOKENS: {
       getByName(nazwa) {
+        if (nazwa === `webhook-${broadcasterId}`) {
+          return {
+            async przejmijWebhookKV({ eventId, eventType }) {
+              const obecny = webhooki.get(eventId);
+              if (obecny?.eventType !== undefined && obecny.eventType !== eventType) {
+                throw new Error('ID webhooka użyte dla innego typu eventu');
+              }
+              if (obecny?.status === 'processed') return { status: 'processed' };
+              if (obecny?.status === 'processing') return { status: 'processing' };
+              const leaseToken = cryptoApi.randomUUID();
+              webhooki.set(eventId, { eventType, status: 'processing', leaseToken });
+              return { status: 'acquired', leaseToken };
+            },
+            async zakonczWebhookKV({ eventId, leaseToken }) {
+              const obecny = webhooki.get(eventId);
+              if (!obecny || obecny.status !== 'processing' || obecny.leaseToken !== leaseToken) return false;
+              obecny.status = 'processed';
+              obecny.leaseToken = null;
+              return true;
+            },
+            async oznaczWebhookKVNieudany({ eventId, leaseToken }) {
+              const obecny = webhooki.get(eventId);
+              if (!obecny || obecny.status !== 'processing' || obecny.leaseToken !== leaseToken) return false;
+              obecny.status = 'failed';
+              obecny.leaseToken = null;
+              return true;
+            },
+          };
+        }
         if (nazwa === 'cutover-registry') {
           return {
             async pobierzGlobalnyStanCutoveru() { return null; },
@@ -261,6 +291,24 @@ test('duplikat eventu jest potwierdzany bez ponownego zapisu', async () => {
   assert.equal(drugie.status, 200);
   assert.equal(await drugie.text(), 'Duplicate event');
   assert.equal(env.zapisy.length, liczbaZapisow);
+});
+
+test('równoległa dostawa tego samego eventu KV nie wykonuje podwójnego zapisu', async () => {
+  const env = utworzEnv();
+  const [pierwsza, druga] = await Promise.all([
+    utworzZadanie(env, { eventId: '01TESTEVENT0000000000000091' }),
+    utworzZadanie(env, { eventId: '01TESTEVENT0000000000000091' }),
+  ]).then((requests) => Promise.all(requests.map((request) => worker.fetch(request, env))));
+
+  const statusy = [pierwsza.status, druga.status].sort();
+  assert.deepEqual(statusy, [200, 503]);
+  const ponowna = await worker.fetch(
+    await utworzZadanie(env, { eventId: '01TESTEVENT0000000000000091' }),
+    env,
+  );
+  assert.equal(ponowna.status, 200);
+  assert.equal(await ponowna.text(), 'Duplicate event');
+  assert.equal(env.zapisy.filter((x) => x.klucz === 'sub:testsubscriber').length, 1);
 });
 
 test('starszy webhook nie cofa indeksu subskrypcji po Kick user ID', async () => {
