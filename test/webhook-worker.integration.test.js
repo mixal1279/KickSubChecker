@@ -452,7 +452,8 @@ async function utworzEnvD1(stanWebhooka, {
             async run() {
               d1Operacje.push({ typ: 'run', sql, args });
               const changes = sql.includes('INSERT OR IGNORE INTO webhook_events')
-                ? przejecieChanges : finalizacjaChanges;
+                ? przejecieChanges
+                : sql.includes("SET status = 'processing'") ? 0 : finalizacjaChanges;
               return { success: true, meta: { changes } };
             },
             async first() {
