@@ -188,7 +188,16 @@ export function utworzRepozytoriumD1(db) {
           UPDATE subscriptions SET kick_user_id = ?
           WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
             AND kick_user_id IS NULL
-        `).bind(kickId, kanal, nick));
+            AND EXISTS (
+              SELECT 1 FROM account_links
+              WHERE broadcaster_id = ? AND kick_user_id = ?
+                AND kick_username = ? COLLATE NOCASE
+            )
+            AND (
+              SELECT COUNT(DISTINCT kick_user_id) FROM account_links
+              WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
+            ) = 1
+        `).bind(kickId, kanal, nick, kanal, kickId, nick, kanal, nick));
       }
       polecenia.push(db.prepare(`
         INSERT INTO subscriptions
@@ -332,12 +341,21 @@ export function utworzRepozytoriumD1(db) {
               WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
                 AND kick_user_id IS NULL
                 AND EXISTS (
+                  SELECT 1 FROM account_links
+                  WHERE broadcaster_id = ? AND kick_user_id = ?
+                    AND kick_username = ? COLLATE NOCASE
+                )
+                AND (
+                  SELECT COUNT(DISTINCT kick_user_id) FROM account_links
+                  WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
+                ) = 1
+                AND EXISTS (
                   SELECT 1 FROM webhook_events
                   WHERE broadcaster_id = ? AND event_id = ? AND status = 'processing'
                     AND lease_token = ?
                     AND lease_expires_at_ms > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
                 )
-            `).bind(kickId, kanal, nick, kanal, eventId, leaseToken));
+            `).bind(kickId, kanal, nick, kanal, kickId, nick, kanal, nick, kanal, eventId, leaseToken));
           }
 
           polecenia.push(db.prepare(`
