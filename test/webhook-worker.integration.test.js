@@ -433,6 +433,86 @@ test('odrzuca zbyt duże body strumieniowe bez Content-Length przed buforowaniem
 });
 
 
+
+async function utworzEnvD1(stanWebhooka) {
+  const env = utworzEnv();
+  env.D1_ENABLED = 'true';
+  env.DB = {
+    prepare(sql) {
+      return {
+        sql,
+        bind(...args) {
+          return {
+            sql, args,
+            async run() { return { success: true, meta: { changes: 0 } }; },
+            async first() { return stanWebhooka; },
+            async all() { return { success: true, results: [] }; },
+          };
+        },
+      };
+    },
+    async batch() { throw new Error('Nieoczekiwany batch w teście statusu webhooka.'); },
+  };
+  await env.SUBS_KV.put('config:broadcaster_username', 'testchannel');
+  const poprzedniGetByName = env.OAUTH_TOKENS.getByName.bind(env.OAUTH_TOKENS);
+  env.OAUTH_TOKENS.getByName = (nazwa) => {
+    if (nazwa === 'cutover-registry') {
+      return {
+        async pobierzGlobalnyStanCutoveru() {
+          return { broadcaster_id: broadcasterId, backend: 'd1' };
+        },
+      };
+    }
+    if (nazwa === `cutover-${broadcasterId}`) {
+      return {
+        async pobierzStanCutoveru(id) {
+          assert.equal(id, broadcasterId);
+          return 'd1';
+        },
+      };
+    }
+    return poprzedniGetByName(nazwa);
+  };
+  return env;
+}
+
+test('D1 aktywny duplikat webhooka zwraca 503, aby Kick ponowił dostawę', async () => {
+  const env = await utworzEnvD1({
+    event_type: 'channel.subscription.new',
+    status: 'processing',
+  });
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventId: '01D1PROCESSING000000000000001',
+  }), env);
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('Retry-After'), '5');
+});
+
+test('D1 zakończony duplikat webhooka zwraca 200', async () => {
+  const env = await utworzEnvD1({
+    event_type: 'channel.subscription.new',
+    status: 'processed',
+  });
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventId: '01D1PROCESSED00000000000001',
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'Duplicate event');
+});
+
+test('D1 odrzuca ponowne użycie ID webhooka dla innego typu eventu', async () => {
+  const env = await utworzEnvD1({
+    event_type: 'channel.subscription.new',
+    status: 'processed',
+  });
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventId: '01D1CONFLICT000000000000001',
+    eventType: 'channel.subscription.renewal',
+    subscription: identyfikatory['channel.subscription.renewal'],
+  }), env);
+  assert.equal(response.status, 409);
+});
+
 test('nieznana jawna wartość MIGRATION_WRITE_FREEZE blokuje webhooki', async () => {
   const env = utworzEnv();
   env.MIGRATION_WRITE_FREEZE = 'TRUE';
