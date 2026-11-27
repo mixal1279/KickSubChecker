@@ -88,7 +88,8 @@ Poniższe kroki są instrukcją na przyszłość. **Nie zostały wykonane.** Sam
 
 1. Zaplanować okno serwisowe i poinformować użytkowników o krótkiej niedostępności operacji zapisu.
 2. Włączyć `MIGRATION_WRITE_FREEZE=true` i wdrożyć konfigurację freeze. Freeze blokuje webhooki, callbacki OAuth, tworzenie nowych linków i rejestrację eventów kodem 503; odczyty mogą pozostać dostępne.
-3. Odczekać co najmniej 2 minuty od wdrożenia freeze, aby zakończyły się żądania rozpoczęte na poprzedniej wersji. Nie skracać tego czasu.
+3. Wyłączyć gradual deployments dla Workera na czas cutoveru. Potwierdzić w panelu Cloudflare, że wszystkie obsługujące ruch instancje korzystają z wersji zawierającej gate SQLite DO (globalny registry i latch kanału), a poprzednia wersja nie obsługuje już żądań. Samo odczekanie określonego czasu nie dowodzi opróżnienia starych instancji.
+4. Odczekać co najmniej 2 minuty od zakończenia wdrożenia freeze i potwierdzenia wycofania poprzednich wersji, aby zakończyły się żądania in-flight. Jest to minimalny czas bezpieczeństwa, a nie zamiennik weryfikacji wersji. Nie skracać go.
 4. Utrzymać freeze przez cały import. Import wymaga `MIGRATION_WRITE_FREEZE=true`; endpoint odrzuca import bez aktywnego freeze.
 5. Po freeze i odczekaniu wykonać **pełny globalny preflight** zgodnie z sekcją 3. Zachować `preflight_id` i kontynuować wszystkie strony z tym samym ID. Ostatnia odpowiedź musi mieć `complete=true` oraz `cutover_ready=true`.
 6. **P1 i P2 są naprawione i mają zielone CI. Produkcyjny cutover nadal ma status NO-GO do czasu osobnej, jawnej zgody użytkownika.** Migrator nie może zapisać `phase=completed`, zakończyć `migration_runs` ani ustawić latcha, jeśli `links_skipped`, `links_conflicts`, `subscriptions_skipped` lub utrwalone błędy są niezerowe.
@@ -175,8 +176,7 @@ Wypełnić dopiero podczas przyszłej, jawnie zatwierdzonej operacji:
 ## Aktualny stan przygotowania
 
 - PR #1: otwarty, niescalony.
-- HEAD: aktualny tip gałęzi PR #1; sprawdzać dokładny SHA bezpośrednio w PR przed dalszym działaniem.
-- Ostatni pełny CI dla kodowego SHA `40927d9fe18958c8c6cce0467b41228a0527f194`: [run 46078748258](https://github.com/mixal1279/KickSubChecker/actions/runs/46078748258) — Node 24: 190/190, Node 18.17: 188 passed, 2 skipped, 0 failed, syntetyczne webhooki PASS, workerd 21/21, `npm audit` 0 podatności.
+- HEAD i CI: przed każdą przyszłą operacją odczytać aktualny SHA i najnowszy workflow run bezpośrednio z PR. Historyczne wyniki CI nie zastępują zielonego CI dla dokładnego commitu zatwierdzonego do cutoveru.
 - P1 i P2: poprawki kodu i regresje zweryfikowane zielonym CI; nie ma zgody na produkcyjny cutover.
 - Staging: niedostępny i nieuruchamiany.
 - Produkcyjny deploy / migracja / zmiana `D1_ENABLED`: niewykonane.
