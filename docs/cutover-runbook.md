@@ -85,7 +85,7 @@ Poniższe kroki są instrukcją na przyszłość. **Nie zostały wykonane.** Sam
 3. Odczekać co najmniej 2 minuty od wdrożenia freeze, aby zakończyły się żądania rozpoczęte na poprzedniej wersji. Nie skracać tego czasu.
 4. Utrzymać freeze przez cały import. Import wymaga `MIGRATION_WRITE_FREEZE=true`; endpoint odrzuca import bez aktywnego freeze.
 5. Po freeze i odczekaniu ponownie wykonać **pełny dry-run wszystkich stron**. Zsumować liczniki z odpowiedzi i zachować raport każdej strony. Nie zdejmować freeze między stronami.
-6. **Kodowy bloker P1 został zaadresowany, ale produkcyjny cutover nadal ma status NO-GO do czasu zielonego CI dla dokładnego HEAD, przeglądu P2 i osobnej zgody użytkownika.** Migrator nie może zapisać `phase=completed`, zakończyć `migration_runs` ani ustawić latcha, jeśli `links_skipped`, `links_conflicts`, `subscriptions_skipped` lub utrwalone błędy są niezerowe.
+6. **P1 jest naprawiony i ma zielone CI. Produkcyjny cutover nadal ma status NO-GO do czasu jawnego zaakceptowania pozostałych ograniczeń dry-run i osobnej zgody użytkownika.** Migrator nie może zapisać `phase=completed`, zakończyć `migration_runs` ani ustawić latcha, jeśli `links_skipped`, `links_conflicts`, `subscriptions_skipped` lub utrwalone błędy są niezerowe.
 7. Gdy pełny skan wykryje problem, endpoint zwraca HTTP 409 z `blocked=true` i `needs_rescan=true`, zapisuje raport błędów w `counts_json` (maksymalnie 50 szczegółów; `errors_truncated=true` także blokuje cutover), wraca do początku fazy `links` i zachowuje istniejące markery idempotencji. Po poprawie źródeł w KV ponawianie endpointu rozpoczyna pełny rescan. Nie kasować markerów ani nie naprawiać ręcznie D1.
 8. Dry-run nadal wykrywa duplikaty tylko w bieżącej stronie, a szczegóły błędów i liczniki są stronicowane. Nie traktować ostatniej odpowiedzi jako globalnego dowodu braku duplikatów ani błędów. Zachować i agregować raporty wszystkich stron. UNIQUE w D1 wykrywa konflikty podczas importu, a migrator blokuje wtedy cutover.
 9. Dopiero po zielonym CI dla dokładnego SHA, zamknięciu lub zaakceptowaniu pozostałych ograniczeń audytu i osobnej zgodzie użytkownika można uruchamiać `POST /api/admin/migrate-kv?dry_run=false` z `ADMIN_API_SECRET`. Jedno żądanie przetwarza ograniczoną porcję (maksymalnie 16 kluczy KV). Powtarzać wywołanie bez cursorów dry-run, aż odpowiedź zwróci `complete=true` i wszystkie liczniki pominięć/konfliktów będą równe zero.
@@ -170,8 +170,8 @@ Wypełnić dopiero podczas przyszłej, jawnie zatwierdzonej operacji:
 
 - PR #1: otwarty, niescalony.
 - HEAD: aktualny tip gałęzi PR #1; sprawdzać dokładny SHA bezpośrednio w PR przed dalszym działaniem.
-- CI: najnowsze uruchomienie pozostaje w kolejce, a starszy job Node 18.17 jest nadal oznaczony jako aktywny bez rozpoczętych kroków. Nie traktować CI jako PASS.
-- P1: poprawka kodu i testy regresyjne są dodane; nie uznawać ich za zweryfikowane do czasu zielonego CI dla dokładnego HEAD.
+- Ostatni pełny CI dla kodowego SHA `ae37cf93e112afa648b401e92cdccc73ec396a95`: [run 46077111467](https://github.com/mixal1279/KickSubChecker/actions/runs/46077111467) — PASS na Node 24 i Node 18.17, syntetyczne webhooki PASS, workerd PASS, `npm audit` 0 podatności. Późniejsze commity w tej serii zmieniają wyłącznie dokumentację.
+- P1: poprawka kodu i regresje zweryfikowane zielonym CI; nie ma zgody na produkcyjny cutover.
 - Staging: niedostępny i nieuruchamiany.
 - Produkcyjny deploy / migracja / zmiana `D1_ENABLED`: niewykonane.
 - Prawdziwe operacje webhooków Kick: niewykonane.
