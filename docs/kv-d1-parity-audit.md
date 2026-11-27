@@ -184,4 +184,4 @@ W commicie `0f349698c8be9c4ddac9147eb9560cf3581a4f7f` i kolejnych poprawkach tes
 - Nie wykonywano prawdziwych operacji webhooków Kick.
 - PR #1 pozostaje otwarty i niescalony.
 
-**Ocena końcowa po remediacji:** P1 jest naprawiony w kodzie i pokryty testami regresyjnymi. CI dla bieżącego SHA `711ccd36750272e370690dc4a410a2189e407051` pozostaje w kolejce GitHub Actions, więc nie oznaczamy jeszcze testów jako PASS. Produkcyjny cutover nadal ma status **NO-GO** do czasu zielonego CI dla dokładnego HEAD i jawnej decyzji w sprawie pozostałych ograniczeń dry-run.
+**Ocena końcowa po remediacji:** P1 jest naprawiony w kodzie i pokryty testami regresyjnymi. CI dla aktualnego HEAD pozostaje niezweryfikowane: GitHub Actions ma uruchomienie oczekujące, a wcześniejszy job Node 18.17 pozostaje oznaczony jako „in progress” bez rozpoczętych kroków. Nie oznaczamy testów jako PASS. Produkcyjny cutover nadal ma status **NO-GO** do czasu zielonego CI dla dokładnego HEAD i jawnej decyzji w sprawie pozostałych ograniczeń dry-run.
