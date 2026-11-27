@@ -22,12 +22,12 @@ function utworzMagazyn() {
         return { toArray: () => [] };
       }
       if (q.startsWith('DELETE FROM MIGRATION_PREFLIGHT_IDS WHERE SESSION_ID IN')) {
-        const expired = [...preflightSessions.values()].filter((row) => row.expires_at_ms <= args[0]).map((row) => row.session_id);
+        const expired = [...preflightSessions.values()].filter((row) => row.expires_at_ms <= args[0] || row.broadcaster_id === args[1]).map((row) => row.session_id);
         for (const id of expired) for (const key of [...preflightIds.keys()]) if (key.startsWith(`${id}|`)) preflightIds.delete(key);
         return { toArray: () => [] };
       }
       if (q.startsWith('DELETE FROM MIGRATION_PREFLIGHT_SESSIONS')) {
-        for (const [id, row] of preflightSessions) if (row.expires_at_ms <= args[0]) preflightSessions.delete(id);
+        for (const [id, row] of preflightSessions) if (row.expires_at_ms <= args[0] || row.broadcaster_id === args[1]) preflightSessions.delete(id);
         return { toArray: () => [] };
       }
       if (q.startsWith('INSERT INTO MIGRATION_PREFLIGHT_SESSIONS')) {
@@ -241,6 +241,14 @@ test('globalny preflight wykrywa duplikaty ID pomiędzy stronami i agreguje rapo
   });
   assert.equal(pierwsza.status, 'ok');
 
+  const pozaKolejnoscia = await magazyn.zapiszStronePreflightMigracji({
+    broadcasterId, sessionId: session.session_id, kind: 'links',
+    inputCursor: 'wrong-cursor', nextCursor: null, complete: true,
+    summary: { seen: 0, valid: 0, skipped: 0, errors: [] },
+    identifiers: [],
+  });
+  assert.equal(pozaKolejnoscia.status, 'cursor_conflict');
+
   const druga = await magazyn.zapiszStronePreflightMigracji({
     broadcasterId, sessionId: session.session_id, kind: 'links',
     inputCursor: 'cursor-2', nextCursor: null, complete: true,
@@ -276,6 +284,20 @@ test('globalny preflight wykrywa duplikaty ID pomiędzy stronami i agreguje rapo
   const state = await magazyn.pobierzPreflightMigracji({ broadcasterId, sessionId: session.session_id });
   assert.equal(state.complete, true);
   assert.equal(await magazyn.pobierzPreflightMigracji({ broadcasterId: '987654321', sessionId: session.session_id }), null);
+});
+
+test('sesja globalnego preflightu wygasa i nie może być wznowiona po TTL', async () => {
+  const { magazyn } = utworzMagazyn();
+  const now = Date.now();
+  const session = await magazyn.utworzPreflightMigracji({
+    broadcasterId: '123456789', now, ttlMs: 60_000,
+  });
+  assert.ok(await magazyn.pobierzPreflightMigracji({
+    broadcasterId: '123456789', sessionId: session.session_id, now: now + 59_999,
+  }));
+  assert.equal(await magazyn.pobierzPreflightMigracji({
+    broadcasterId: '123456789', sessionId: session.session_id, now: now + 60_000,
+  }), null);
 });
 
 test('token można zużyć dokładnie jeden raz', async () => {
