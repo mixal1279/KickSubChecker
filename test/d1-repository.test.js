@@ -279,8 +279,34 @@ test('zachowuje historyczne źródło gift i akceptuje myślnik w nicku', async 
   assert.equal(db.wywolania[0].typ, 'batch');
   assert.equal(db.wywolania[0].polecenia.length, 2);
   assert.match(db.wywolania[0].polecenia[0].sql, /UPDATE subscriptions SET kick_user_id/);
+  assert.match(db.wywolania[0].polecenia[0].sql, /FROM account_links/);
+  assert.match(db.wywolania[0].polecenia[0].sql, /COUNT\(DISTINCT kick_user_id\)/);
   assert.equal(db.wywolania[0].polecenia[1].args[5], 'gift');
   assert.equal(db.wywolania[0].polecenia[1].args[3], 'Nick-Z-Myslnikiem');
+});
+
+test('webhook nie przypisuje historycznej subskrypcji po samym nicku', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+  await repo.zakonczWebhook({
+    broadcasterId: '12345',
+    eventId: 'event-history-link',
+    leaseToken: '123e4567-e89b-12d3-a456-426614174000',
+    subscriptions: [{
+      kickUserId: '34567',
+      kickUsername: 'ReusedNick',
+      expiresAtMs: Date.now() + 60_000,
+      source: 'channel.subscription.new',
+    }],
+  });
+  const batch = db.wywolania.find((call) => call.typ === 'batch');
+  assert.ok(batch);
+  const reconciliation = batch.polecenia.find((statement) => statement.sql.includes('UPDATE subscriptions SET kick_user_id'));
+  assert.ok(reconciliation);
+  assert.match(reconciliation.sql, /FROM account_links/);
+  assert.match(reconciliation.sql, /kick_user_id = \?/);
+  assert.match(reconciliation.sql, /COUNT\(DISTINCT kick_user_id\)/);
+  assert.match(reconciliation.sql, /FROM webhook_events/);
 });
 
 test('retencja usuwa stare webhooki niezależnie od statusu', async () => {
@@ -325,6 +351,8 @@ test('starszy event nie nadpisuje metadanych nowszej subskrypcji', async () => {
   assert.equal(batch.typ, 'batch');
   const sql = batch.polecenia[1].sql;
   assert.match(batch.polecenia[0].sql, /UPDATE subscriptions SET kick_user_id/);
+  assert.match(batch.polecenia[0].sql, /FROM account_links/);
+  assert.match(batch.polecenia[0].sql, /COUNT\(DISTINCT kick_user_id\)/);
   assert.match(sql, /WHEN excluded\.expires_at_ms >= subscriptions\.expires_at_ms/);
   assert.match(sql, /ELSE subscriptions\.source/);
   assert.match(sql, /ELSE subscriptions\.kick_username/);
