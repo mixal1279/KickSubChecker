@@ -745,8 +745,16 @@ async function handleWebhook(request, env) {
   }
   
   if (repo) {
-    const leaseToken = await repo.przejmijWebhook({ broadcasterId, eventId: verification.id, eventType });
-    if (!leaseToken) return text('Duplicate event', 200);
+    const przejecie = await repo.przejmijWebhook({ broadcasterId, eventId: verification.id, eventType });
+    if (przejecie.status === 'processed') return text('Duplicate event', 200);
+    if (przejecie.status === 'processing') {
+      return text('Event is already processing', 503, { 'Retry-After': '5' });
+    }
+    if (przejecie.status === 'conflict') return text('Webhook event ID conflict', 409);
+    if (przejecie.status !== 'acquired' || typeof przejecie.leaseToken !== 'string') {
+      return text('Webhook coordinator unavailable', 503, { 'Retry-After': '30' });
+    }
+    const leaseToken = przejecie.leaseToken;
     try {
       const subscriptions = [];
       const validExpiry = typeof payload?.expires_at === 'string' && Number.isFinite(Date.parse(payload.expires_at));
