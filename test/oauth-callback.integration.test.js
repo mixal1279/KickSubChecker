@@ -122,6 +122,7 @@ function wlaczD1(env, { uniqueConflict = false } = {}) {
         async pobierzGlobalnyStanCutoveru() {
           return { broadcaster_id: '123456789', backend: 'd1' };
         },
+        async oznaczGlobalnyCutoverD1() { return true; },
       };
     }
     if (nazwa === 'cutover-123456789') {
