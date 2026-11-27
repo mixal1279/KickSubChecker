@@ -65,6 +65,7 @@ export function utworzRepozytoriumD1(db) {
         ON CONFLICT(broadcaster_id) DO UPDATE SET
           broadcaster_username = excluded.broadcaster_username,
           updated_at_ms = excluded.updated_at_ms
+        WHERE channels.broadcaster_username IS NOT excluded.broadcaster_username
       `).bind(id, nick, teraz, teraz).run();
       sprawdzWynik(wynik, 'Zapis kanału');
     },
