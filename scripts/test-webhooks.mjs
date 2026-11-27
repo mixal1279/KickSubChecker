@@ -23,7 +23,16 @@ let binaryKey = '';
 for (const byte of spki) binaryKey += String.fromCharCode(byte);
 const publicKeyPem = `-----BEGIN PUBLIC KEY-----\n${btoa(binaryKey).match(/.{1,64}/g).join('\n')}\n-----END PUBLIC KEY-----`;
 
-stored.set('kick:public_key', publicKeyPem);
+let publicKeyFetches = 0;
+const originalFetch = globalThis.fetch;
+globalThis.fetch = async (input) => {
+  assert.equal(String(input), 'https://api.kick.com/public/v1/public-key');
+  publicKeyFetches++;
+  return new Response(JSON.stringify({ public_key: publicKeyPem }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
 stored.set('config:broadcaster_id', broadcasterId);
 stored.set('kick:webhook:subscription_ids', JSON.stringify(eventSubscriptionIds));
 
@@ -172,6 +181,8 @@ await expectStatus('Nowa subskrypcja', {
     subscriber: { user_id: '700001', username: 'RunnerSubscriber' },
   }),
 }, 200, 'OK');
+assert.equal(publicKeyFetches, 1, 'Worker must fetch the public key from the official Kick endpoint when cache is empty');
+assert.equal(await env.SUBS_KV.get('kick:public_key'), publicKeyPem, 'Fetched public key must be cached');
 assert.equal((await env.SUBS_KV.get('sub:runnersubscriber', 'json'))?.source, 'channel.subscription.new');
 
 const renewalExpiry = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString();
@@ -263,4 +274,5 @@ await expectStatus('Nieobsługiwana wersja eventu', {
 }, 400, 'Unsupported event type or version');
 
 console.log('\nWszystkie syntetyczne testy webhooków zakończone sukcesem.');
-console.log('Uwaga: test używa lokalnego klucza RSA i mocków KV/Durable Objects; nie potwierdza dostarczenia ani podpisu prawdziwego Kick.');
+globalThis.fetch = originalFetch;
+console.log('Uwaga: test używa lokalnego klucza RSA i mockuje oficjalny endpoint klucza Kick oraz KV/Durable Objects; nie potwierdza podpisu prawdziwego Kick.');
