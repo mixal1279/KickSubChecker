@@ -22,6 +22,7 @@ describe("OAuthTokenStore — runtime workerd i SQLite", () => {
       "oauth_generation",
       "oauth_locks",
       "oauth_tokens",
+      "kv_webhook_events",
     ]);
     await expect(stub.pobierzTokeny()).resolves.toBeNull();
     await expect(stub.pobierzGlobalnyStanCutoveru()).resolves.toBeNull();
@@ -184,6 +185,70 @@ describe("OAuthTokenStore — runtime workerd i SQLite", () => {
     await expect(drugi.pobierzStanCutoveru("222222")).resolves.toBeNull();
   });
 
+
+  it("atomowo przejmuje tylko jedną równoległą dostawę webhooka KV", async () => {
+    const stub = utworzStub("kv-webhook-race");
+    const eventId = "01TESTEVENT0000000000000001";
+    const wyniki = await Promise.all(
+      Array.from({ length: 24 }, () => stub.przejmijWebhookKV({
+        eventId,
+        eventType: "channel.subscription.new",
+      })),
+    );
+
+    expect(wyniki.filter((wynik) => wynik.status === "acquired")).toHaveLength(1);
+    expect(wyniki.filter((wynik) => wynik.status === "processing")).toHaveLength(23);
+    const lease = wyniki.find((wynik) => wynik.status === "acquired").leaseToken;
+    await expect(stub.zakonczWebhookKV({ eventId, leaseToken: "nie-ten-lease" })).resolves.toBe(false);
+    await expect(stub.zakonczWebhookKV({ eventId, leaseToken: lease })).resolves.toBe(true);
+    await expect(stub.przejmijWebhookKV({
+      eventId,
+      eventType: "channel.subscription.new",
+    })).resolves.toEqual({ status: "processed" });
+  });
+
+  it("po awarii pozwala ponowić webhook, ale stary lease nie może go sfinalizować", async () => {
+    const stub = utworzStub("kv-webhook-retry");
+    const eventId = "01TESTEVENT0000000000000002";
+    const pierwsze = await stub.przejmijWebhookKV({
+      eventId,
+      eventType: "channel.subscription.renewal",
+    });
+    expect(pierwsze.status).toBe("acquired");
+    await expect(stub.oznaczWebhookKVNieudany({
+      eventId,
+      leaseToken: pierwsze.leaseToken,
+    })).resolves.toBe(true);
+
+    const drugie = await stub.przejmijWebhookKV({
+      eventId,
+      eventType: "channel.subscription.renewal",
+    });
+    expect(drugie.status).toBe("acquired");
+    expect(drugie.leaseToken).not.toBe(pierwsze.leaseToken);
+    await expect(stub.zakonczWebhookKV({
+      eventId,
+      leaseToken: pierwsze.leaseToken,
+    })).resolves.toBe(false);
+    await expect(stub.zakonczWebhookKV({
+      eventId,
+      leaseToken: drugie.leaseToken,
+    })).resolves.toBe(true);
+  });
+
+  it("odrzuca ponowne użycie ID webhooka dla innego typu eventu", async () => {
+    const stub = utworzStub("kv-webhook-type");
+    const eventId = "01TESTEVENT0000000000000003";
+    const claim = await stub.przejmijWebhookKV({
+      eventId,
+      eventType: "channel.subscription.new",
+    });
+    expect(claim.status).toBe("acquired");
+    await expect(stub.przejmijWebhookKV({
+      eventId,
+      eventType: "channel.subscription.gifts",
+    })).rejects.toThrow("ID webhooka zostało wcześniej użyte dla innego typu eventu.");
+  });
 
   it("przydziela unikalne generacje OAuth przy równoległych żądaniach", async () => {
     const stub = utworzStub("oauth-generation-race");
