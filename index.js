@@ -700,8 +700,7 @@ async function handleWebhook(request, env) {
     });
     return text('Broadcaster mismatch', 403);
   }
-  const seenKey = `webhook:seen:${verification.id}`;
-
+  
   if (repo) {
     const leaseToken = await repo.przejmijWebhook({ broadcasterId, eventId: verification.id, eventType });
     if (!leaseToken) return text('Duplicate event', 200);
