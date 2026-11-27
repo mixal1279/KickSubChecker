@@ -18,11 +18,11 @@ describe("OAuthTokenStore — runtime workerd i SQLite", () => {
     expect(tabele).toEqual([
       "cutover_registry",
       "cutover_state",
+      "kv_webhook_events",
       "oauth_credentials",
       "oauth_generation",
       "oauth_locks",
       "oauth_tokens",
-      "kv_webhook_events",
     ]);
     await expect(stub.pobierzTokeny()).resolves.toBeNull();
     await expect(stub.pobierzGlobalnyStanCutoveru()).resolves.toBeNull();
