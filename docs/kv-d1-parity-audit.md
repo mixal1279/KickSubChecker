@@ -125,11 +125,13 @@ Dry-run tworzy zbiory `discordIds` i `kickIds` od nowa przy każdym żądaniu. R
 
 **Wymagana poprawka:** globalna walidacja konfliktów albo trwały, stronicowany rejestr wyników preflightu. Do czasu poprawki pełny dry-run nie może być przedstawiany jako dowód braku duplikatów w całym KV.
 
-### P2 — szczegóły błędów nie są utrwalane pomiędzy stronami
+### P2 — szczegóły błędów w dry-run pozostają stronicowane
 
-Liczniki migracji są zapisywane w `counts_json`, ale tablica `errors` jest budowana od nowa przy każdym żądaniu i zawiera maksymalnie 50 błędów z bieżącej porcji. Finalna odpowiedź może zatem zwrócić `errors: []`, mimo że wcześniejsze strony miały błędy. Liczniki mogą sygnalizować pominięcia, ale nie dają pełnej listy kluczy źródłowych do naprawy.
+Ścieżka importu została poprawiona: błędy z poprzednich stron są zapisywane w `counts_json`, a raport końcowy zachowuje do 50 szczegółów i jawny `errors_truncated`. Każdy błąd lub truncation blokuje cutover.
 
-**Wymagana poprawka:** trwały rejestr odrzuconych kluczy i powodów albo końcowy, pełny raport walidacji niezależny od raportu ostatniej strony.
+Dry-run nadal buduje `errors` od nowa dla bieżącego żądania, podobnie jak liczniki. Klient wykonujący wielostronicowy dry-run musi zachować i agregować odpowiedzi wszystkich stron. Nie wolno traktować pustej listy błędów z ostatniej strony jako dowodu, że wcześniejsze strony były czyste.
+
+**Pozostała poprawka:** globalny, trwały raport preflightu albo jawna agregacja po stronie klienta. Do tego czasu dry-run pozostaje kontrolą pomocniczą; ostateczną blokadę kompletności egzekwuje import.
 
 ### P2 — dry-run i import nie korzystają automatycznie z tego samego zamrożonego obrazu danych
 
@@ -147,14 +149,17 @@ Dry-run można wykonać przed freeze. W międzyczasie KV może się zmienić, wi
 - Endpoint migracji wymaga osobnego `ADMIN_API_SECRET`; ten sekret nie może być równy `BOT_API_SECRET`.
 - Test zdalnej D1 ma jawne zabezpieczenia przed użyciem produkcyjnego database ID. Testy webhooków korzystają z syntetycznych fixture'ów.
 
-### Braki testów regresyjnych
+### Pokrycie regresyjne po remediacji
 
-Aktualne testy migratora obejmują udany import, wznowienie po awarii checkpointu, lease, idempotencję i testową D1. Nie znaleziono testu, który:
-1. wprowadza niepoprawny rekord KV i potwierdza, że migracja **nie** zapisuje latcha;
-2. wprowadza konflikt unikalności powiązania i potwierdza, że cutover pozostaje zablokowany;
-3. umieszcza duplikaty Discord/Kick ID na różnych stronach dry-run;
-4. sprawdza, że błędy z wcześniejszych stron pozostają widoczne w raporcie końcowym;
-5. naprawia odrzucony rekord i wznawia pełną walidację bez ręcznych zmian w D1.
+Dodano testy, które:
+1. wprowadzają niepoprawny rekord KV na wcześniejszej stronie i potwierdzają, że błędy są zachowane, a latch nie powstaje;
+2. wprowadzają konflikt UNIQUE na późniejszej stronie i potwierdzają, że cutover pozostaje zablokowany;
+3. rozpoczynają wznowienie ze starego checkpointu `phase=completed` z pominięciami i potwierdzają powrót do pełnego skanu;
+4. naprawiają źródło KV, ponawiają skan i potwierdzają ukończenie bez ręcznych zmian D1;
+5. zmieniają rekord powiązania, który miał już marker, i sprawdzają, że D1 zostaje uzgodnione z poprawionym źródłem;
+6. powtarzają blokadę i wznowienie na rzeczywistej, dedykowanej testowej D1.
+
+Pozostaje niepokryte globalne wykrywanie duplikatów i agregacja szczegółów błędów w wielostronicowym dry-run. Import wykrywa konflikty UNIQUE w D1 i blokuje cutover, ale nie zastępuje to globalnego preflightu.
 
 ### Remediacja P1 — kod i testy dodane
 
@@ -164,6 +169,7 @@ W commicie `0f349698c8be9c4ddac9147eb9560cf3581a4f7f` i kolejnych poprawkach tes
 - błędy z poprzednich stron są przenoszone w `counts_json`, z limitem 50 szczegółów i jawnym `errors_truncated`; samo przekroczenie limitu również blokuje cutover;
 - pełny skan zakończony błędami zapisuje checkpoint z `scan_blocked=true`, fazą `links` i pustym kursorem; kolejna próba rozpoczyna pełny rescan po poprawie KV;
 - już poprawnie zaimportowane rekordy pozostają chronione przez `migration_items`; ponowny skan nie wymaga kasowania markerów ani ręcznych zmian D1;
+- jeżeli rekord powiązania z istniejącym markerem zmienił Kick ID lub nick, import aktualizuje ten sam Discord ID tylko wtedy, gdy nowy Kick ID nie należy do innego konta; końcowa weryfikacja markera łączy go z aktualnym rekordem docelowym, więc stary marker nie maskuje rozbieżności;
 - wznowienie ze starego checkpointu `phase=completed` ponownie sprawdza liczniki i nie zapisuje latcha, jeśli raport jest niekompletny;
 - dodano testy handlera z błędem na wcześniejszej stronie, blokadą latcha i naprawą KV oraz test integracyjny rzeczywistej testowej D1.
 
@@ -178,4 +184,4 @@ W commicie `0f349698c8be9c4ddac9147eb9560cf3581a4f7f` i kolejnych poprawkach tes
 - Nie wykonywano prawdziwych operacji webhooków Kick.
 - PR #1 pozostaje otwarty i niescalony.
 
-**Ocena końcowa po tym audycie:** CI PASS, ale gotowość do produkcyjnego cutoveru = **NO-GO** z powodu P1. Zielone testy nie obejmują ścieżki, która pozwala zatwierdzić migrację z pominiętymi rekordami.
+**Ocena końcowa po remediacji:** P1 jest naprawiony w kodzie i pokryty testami regresyjnymi. CI dla bieżącego SHA `711ccd36750272e370690dc4a410a2189e407051` pozostaje w kolejce GitHub Actions, więc nie oznaczamy jeszcze testów jako PASS. Produkcyjny cutover nadal ma status **NO-GO** do czasu zielonego CI dla dokładnego HEAD i jawnej decyzji w sprawie pozostałych ograniczeń dry-run.
