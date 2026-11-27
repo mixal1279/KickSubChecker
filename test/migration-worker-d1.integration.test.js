@@ -301,6 +301,11 @@ test('pełny handler migracji używa KV fixture i rzeczywistej testowej D1', { s
     kv.set(`link:discord:${linkDiscordId}`, {
       discord_id: linkDiscordId, kick_user_id: linkKickId, username: 'subuser0',
     });
+    const drugiDiscordId = String(BigInt(broadcasterId) + 101n);
+    const poprawionyKickId = String(BigInt(broadcasterId) + 999n);
+    kv.set(`link:discord:${drugiDiscordId}`, {
+      discord_id: drugiDiscordId, kick_user_id: poprawionyKickId, username: 'linkuser1',
+    });
     const wznowioneLinki = await worker.fetch(requestMigracji(false), env);
     assert.equal(wznowioneLinki.status, 200);
     assert.equal((await wznowioneLinki.json()).links_imported, 2);
@@ -335,6 +340,11 @@ test('pełny handler migracji używa KV fixture i rzeczywistej testowej D1', { s
 
     assert.equal(Number(linki.liczba), 2);
     assert.equal(Number(subskrypcje.liczba), 2);
+    const uzgodnionePowiazanie = await db.prepare(
+      'SELECT kick_user_id FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?',
+    ).bind(broadcasterId, drugiDiscordId).first();
+    assert.equal(uzgodnionePowiazanie.kick_user_id, poprawionyKickId,
+      'rescan ma aktualizować poprawiony rekord źródłowy mimo istniejącego markera');
     const powiazanaHistorycznaSubskrypcja = await db.prepare(
       'SELECT kick_user_id FROM subscriptions WHERE broadcaster_id = ? AND kick_username = ?',
     ).bind(broadcasterId, 'subuser0').first();
