@@ -1,7 +1,7 @@
 # Audyt zgodności KV ↔ D1 — raport fazy 2
 
 Data: 2026-11-27  
-Audytowany kod i testy: `3b67dab333d5507a600e7a13d94c1d68c110ab2c`  
+Audytowany HEAD repozytorium: `37c75485d706ba24f0cb72149f5c55ba69f2a5ad` (kod migratora bez zmian względem poprzedniego audytu; rozszerzono przegląd logiki cutoveru).  
 Gałąź: `feature/kicksubchecker-v2-backend`  
 PR: [#1](https://github.com/mixal1279/KickSubChecker/pull/1) — otwarty, niescalony.  
 Zakres bezpieczeństwa: bez deployu produkcyjnego, bez zmiany `D1_ENABLED`, bez migracji produkcyjnych danych i bez prawdziwych webhooków Kick.
@@ -59,7 +59,7 @@ Brak stagingu nie jest traktowany jako błąd implementacji ani powód do tworze
 
 ## Wyniki testów i CI
 
-Workflow: [CI — run 46073800941](https://github.com/mixal1279/KickSubChecker/actions/runs/46073800941)
+Workflow: [CI — run 46074716602](https://github.com/mixal1279/KickSubChecker/actions/runs/46074716602) — Node 18.17 i Node 24: oba joby PASS. To potwierdza testy na aktualnym HEAD, ale nie pokrywa opisanych niżej scenariuszy pominiętych rekordów.
 
 | Kontrola | Wynik |
 |---|---|
@@ -100,3 +100,68 @@ Nie dodano nowej migracji SQL. Nie zmieniono kodu komend bota Discord.
 **Automatyczna jakość kodu i testy: PASS. Zgodność funkcjonalna według zaakceptowanego zakresu: PASS. Staging: niedostępny. Produkcyjny cutover: wymaga osobnej, jawnej zgody użytkownika i ostrożnej procedury.**
 
 Zaakceptowane różnice nie blokują już zgodności w uzgodnionym zakresie. Brak stagingu pozostaje jawnym ograniczeniem i ryzykiem operacyjnym, ale nie jest podstawą do twierdzenia, że testy stagingowe się odbyły. PR pozostaje otwarty i niescalony.
+
+
+## Audyt migratora i zabezpieczeń cutoveru — 2026-11-27
+
+**Werdykt tej części: NO-GO dla produkcyjnego cutoveru do czasu usunięcia blokera P1 i dodania regresji.** Przegląd obejmuje `index.js` (endpoint `/api/admin/migrate-kv`), `d1-repository.js`, migracje `0004`–`0005`, testy migracji Workera oraz runbook. Nie wykonano żadnego wywołania produkcyjnego endpointu, deployu ani operacji na danych.
+
+### P1 — migrator może zatwierdzić cutover mimo pominiętych rekordów
+
+W końcowej fazie `index.js` porównuje liczbę markerów `migration_items` z `links_valid - links_conflicts` oraz `subscriptions_valid`. To sprawdza, czy zaakceptowane przez bieżącą logikę importy mają markery, ale **nie wymaga zerowej liczby**:
+- `links_skipped`,
+- `links_conflicts`,
+- `subscriptions_skipped`.
+
+Rekordy z błędną strukturą są pomijane i zwiększają liczniki `skipped`. Konflikt powiązania może zostać policzony jako `unique_conflict`. Mimo to końcowa ścieżka może zapisać fazę `completed`, zakończyć `migration_runs` i wywołać `oznaczWymaganyBackendD1()`. Oznacza to zapis globalnego rejestru/latcha D1 nawet wtedy, gdy część rekordów źródłowych nie została przeniesiona.
+
+Konsekwencja: po takim przebiegu Worker zaczyna wymagać D1, a KV nie jest już aktualnym źródłem biznesowym. Nie można bezpiecznie potraktować tego jako zwykłego ostrzeżenia w raporcie.
+
+**Wymagana poprawka przed cutoverem:** ukończenie migracji i zapis latcha muszą być zablokowane, dopóki wszystkie rekordy źródłowe nie zostaną rozliczone. `skipped` i `conflicts` muszą domyślnie zatrzymywać cutover. Ewentualne wyjątki muszą być jawnie zatwierdzane i trwale audytowane, a nie pomijane automatycznie. Mechanizm wznowienia/ponownego skanowania musi pozwalać naprawić rekordy bez ręcznego grzebania w produkcyjnym D1 ani utraty już poprawnie zaimportowanych danych.
+
+### P2 — dry-run wykrywa duplikaty tylko w obrębie jednej strony
+
+Dry-run tworzy zbiory `discordIds` i `kickIds` od nowa przy każdym żądaniu. Raport sam deklaruje `duplicate_check_scope: current_page`. Duplikat rozdzielony pomiędzy dwie strony nie zostanie więc wykryty przez dry-run. Ograniczenia UNIQUE D1 mogą wykryć go podczas importu, ale obecna logika P1 pozwala zakończyć migrację z konfliktem.
+
+**Wymagana poprawka:** globalna walidacja konfliktów albo trwały, stronicowany rejestr wyników preflightu. Do czasu poprawki pełny dry-run nie może być przedstawiany jako dowód braku duplikatów w całym KV.
+
+### P2 — szczegóły błędów nie są utrwalane pomiędzy stronami
+
+Liczniki migracji są zapisywane w `counts_json`, ale tablica `errors` jest budowana od nowa przy każdym żądaniu i zawiera maksymalnie 50 błędów z bieżącej porcji. Finalna odpowiedź może zatem zwrócić `errors: []`, mimo że wcześniejsze strony miały błędy. Liczniki mogą sygnalizować pominięcia, ale nie dają pełnej listy kluczy źródłowych do naprawy.
+
+**Wymagana poprawka:** trwały rejestr odrzuconych kluczy i powodów albo końcowy, pełny raport walidacji niezależny od raportu ostatniej strony.
+
+### P2 — dry-run i import nie korzystają automatycznie z tego samego zamrożonego obrazu danych
+
+Dry-run można wykonać przed freeze. W międzyczasie KV może się zmienić, więc wcześniejszy raport nie jest dowodem, że import zobaczy identyczny zbiór. Runbook powinien wymagać ponownego pełnego dry-run po włączeniu freeze i odczekaniu na zakończenie żądań rozpoczętych przed freeze, bez zdejmowania freeze przed importem.
+
+### Co działa poprawnie w sprawdzonym zakresie
+
+- Import wymaga jawnego `MIGRATION_WRITE_FREEZE`; bez freeze zwraca 409.
+- Dry-run nie wykonuje zapytań D1 ani zapisów KV; to potwierdzają testy.
+- Import jest stronicowany i używa trwałego checkpointu oraz lease.
+- Operacje importu używają `migration_items` jako markerów idempotencji.
+- D1 batch łączy zapis markera i danych docelowych; ścieżki importu weryfikują aktywny lease.
+- `D1_ENABLED=true` bez poprawnego bindingu DB kończy się błędem, bez cichego fallbacku do KV.
+- Po zapisaniu globalnego rejestru cutoveru brak latcha kanału blokuje ruch fail-closed.
+- Endpoint migracji wymaga osobnego `ADMIN_API_SECRET`; ten sekret nie może być równy `BOT_API_SECRET`.
+- Test zdalnej D1 ma jawne zabezpieczenia przed użyciem produkcyjnego database ID. Testy webhooków korzystają z syntetycznych fixture'ów.
+
+### Braki testów regresyjnych
+
+Aktualne testy migratora obejmują udany import, wznowienie po awarii checkpointu, lease, idempotencję i testową D1. Nie znaleziono testu, który:
+1. wprowadza niepoprawny rekord KV i potwierdza, że migracja **nie** zapisuje latcha;
+2. wprowadza konflikt unikalności powiązania i potwierdza, że cutover pozostaje zablokowany;
+3. umieszcza duplikaty Discord/Kick ID na różnych stronach dry-run;
+4. sprawdza, że błędy z wcześniejszych stron pozostają widoczne w raporcie końcowym;
+5. naprawia odrzucony rekord i wznawia pełną walidację bez ręcznych zmian w D1.
+
+### Decyzje i ograniczenia
+
+- Brak stagingu pozostaje zaakceptowanym ograniczeniem infrastrukturalnym; nie udajemy, że test lokalny jest testem stagingowym.
+- Nie uruchamiano migratora na produkcyjnych danych.
+- Nie wykonano deployu, nie zmieniono produkcyjnego `D1_ENABLED`, nie zmieniono produkcyjnego KV ani D1.
+- Nie wykonywano prawdziwych operacji webhooków Kick.
+- PR #1 pozostaje otwarty i niescalony.
+
+**Ocena końcowa po tym audycie:** CI PASS, ale gotowość do produkcyjnego cutoveru = **NO-GO** z powodu P1. Zielone testy nie obejmują ścieżki, która pozwala zatwierdzić migrację z pominiętymi rekordami.
