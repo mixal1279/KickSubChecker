@@ -155,7 +155,7 @@ test('duplikat webhooka bez widocznego rekordu nie jest uznawany za przetworzony
     eventId: 'event-1',
     eventType: 'channel.subscription.new',
   });
-  assert.deepEqual(przejęcie, { status: 'processing' });
+  assert.deepEqual(przejecie, { status: 'processing' });
   assert.equal(db.wywolania.length, 2);
   assert.match(db.wywolania[1].sql, /SELECT event_type, status/);
 });
@@ -171,7 +171,7 @@ test('przetworzony webhook zwraca stan processed', async () => {
     eventId: 'event-processed',
     eventType: 'channel.subscription.new',
   });
-  assert.deepEqual(przejęcie, { status: 'processed' });
+  assert.deepEqual(przejecie, { status: 'processed' });
   assert.equal(db.wywolania.length, 2);
 });
 
@@ -186,7 +186,7 @@ test('aktywny webhook zwraca processing zamiast fałszywego potwierdzenia 200', 
     eventId: 'event-processing',
     eventType: 'channel.subscription.new',
   });
-  assert.deepEqual(przejęcie, { status: 'processing' });
+  assert.deepEqual(przejecie, { status: 'processing' });
   assert.equal(db.wywolania.length, 3);
   assert.match(db.wywolania[2].sql, /event_type = \?/);
 });
@@ -202,7 +202,7 @@ test('ponowne użycie ID webhooka dla innego typu zwraca conflict', async () => 
     eventId: 'event-conflict',
     eventType: 'channel.subscription.renewal',
   });
-  assert.deepEqual(przejęcie, { status: 'conflict' });
+  assert.deepEqual(przejecie, { status: 'conflict' });
   assert.equal(db.wywolania.length, 2);
 });
 
@@ -585,7 +585,7 @@ test('kanał jest przygotowywany i lease przejmowany atomowo', async () => {
   assert.match(batch.polecenia[1].sql, /lease_token = \?/);
 });
 
-test('atomowe przejęcie migracji odrzuca nieprawidłowy nick i nie wykonuje SQL', async () => {
+test('atomowe przejecie migracji odrzuca nieprawidłowy nick i nie wykonuje SQL', async () => {
   const db = utworzFakeD1();
   const repo = utworzRepozytoriumD1(db);
   await assert.rejects(repo.zapewnijKanalIPrzejmijMigracje({
