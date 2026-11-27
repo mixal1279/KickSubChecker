@@ -184,9 +184,63 @@ test('pełny handler migracji używa KV fixture i rzeczywistej testowej D1', { s
   let blokadaOdswiezania = false;
   let stanCutoveru = null;
   let stanGlobalnyCutoveru = null;
+  const sesjePreflightu = new Map();
+  const magazynPreflightu = {
+    async utworzPreflightMigracji({ broadcasterId }) {
+      const sessionId = crypto.randomUUID();
+      const state = {
+        session_id: sessionId, broadcaster_id: broadcasterId, expires_at_ms: Date.now() + 86_400_000,
+        links_cursor: null, subscriptions_cursor: null, links_complete: false, subscriptions_complete: false, complete: false,
+        counts: { links_seen: 0, links_valid: 0, links_skipped: 0, links_duplicates: 0, subscriptions_seen: 0, subscriptions_valid: 0, subscriptions_skipped: 0, errors: [], errors_truncated: false },
+        ids: { discord: new Set(), kick: new Set() },
+      };
+      sesjePreflightu.set(sessionId, state);
+      return structuredClone(state);
+    },
+    async pobierzPreflightMigracji({ broadcasterId, sessionId }) {
+      const state = sesjePreflightu.get(sessionId);
+      if (!state || state.broadcaster_id !== broadcasterId) return null;
+      const { ids, ...publicState } = state;
+      return structuredClone(publicState);
+    },
+    async zapiszStronePreflightMigracji(args) {
+      const state = sesjePreflightu.get(args.sessionId);
+      const cursorField = args.kind === 'links' ? 'links_cursor' : 'subscriptions_cursor';
+      const completeField = args.kind === 'links' ? 'links_complete' : 'subscriptions_complete';
+      if (!state || state.broadcaster_id !== args.broadcasterId) return { status: 'expired' };
+      if (state[cursorField] !== args.inputCursor) return { status: 'cursor_conflict' };
+      let duplicates = 0;
+      if (args.kind === 'links') {
+        for (const item of args.identifiers) {
+          if (state.ids.discord.has(item.discord_user_id) || state.ids.kick.has(item.kick_user_id)) {
+            duplicates++;
+            if (state.counts.errors.length < 50) state.counts.errors.push({ type: 'link', key: item.source_key, reason: 'duplicate_discord_or_kick_id' });
+          } else {
+            state.ids.discord.add(item.discord_user_id);
+            state.ids.kick.add(item.kick_user_id);
+          }
+        }
+        state.counts.links_seen += args.summary.seen;
+        state.counts.links_valid += args.summary.valid - duplicates;
+        state.counts.links_skipped += args.summary.skipped + duplicates;
+        state.counts.links_duplicates += duplicates;
+      } else {
+        state.counts.subscriptions_seen += args.summary.seen;
+        state.counts.subscriptions_valid += args.summary.valid;
+        state.counts.subscriptions_skipped += args.summary.skipped;
+      }
+      state.counts.errors.push(...args.summary.errors);
+      state[cursorField] = args.nextCursor;
+      state[completeField] = args.complete;
+      state.complete = state.links_complete && state.subscriptions_complete;
+      const { ids, ...publicState } = state;
+      return { status: 'ok', duplicates, state: structuredClone(publicState) };
+    },
+  };
   const env = {
     OAUTH_TOKENS: {
       getByName(nazwa) {
+        if (nazwa.startsWith('migration-preflight-')) return magazynPreflightu;
         if (nazwa === 'cutover-registry') {
           return {
             async pobierzGlobalnyStanCutoveru() {
