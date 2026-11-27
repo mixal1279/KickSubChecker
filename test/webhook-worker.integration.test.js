@@ -434,8 +434,13 @@ test('odrzuca zbyt duże body strumieniowe bez Content-Length przed buforowaniem
 
 
 
-async function utworzEnvD1(stanWebhooka) {
+async function utworzEnvD1(stanWebhooka, {
+  przejecieChanges = 0,
+  finalizacjaChanges = 1,
+  batchChanges = 1,
+} = {}) {
   const env = utworzEnv();
+  const d1Operacje = [];
   env.D1_ENABLED = 'true';
   env.DB = {
     prepare(sql) {
@@ -444,15 +449,27 @@ async function utworzEnvD1(stanWebhooka) {
         bind(...args) {
           return {
             sql, args,
-            async run() { return { success: true, meta: { changes: 0 } }; },
-            async first() { return stanWebhooka; },
+            async run() {
+              d1Operacje.push({ typ: 'run', sql, args });
+              const changes = sql.includes('INSERT OR IGNORE INTO webhook_events')
+                ? przejecieChanges : finalizacjaChanges;
+              return { success: true, meta: { changes } };
+            },
+            async first() {
+              d1Operacje.push({ typ: 'first', sql, args });
+              return stanWebhooka;
+            },
             async all() { return { success: true, results: [] }; },
           };
         },
       };
     },
-    async batch() { throw new Error('Nieoczekiwany batch w teście statusu webhooka.'); },
+    async batch(polecenia) {
+      d1Operacje.push({ typ: 'batch', polecenia });
+      return polecenia.map(() => ({ success: true, meta: { changes: batchChanges } }));
+    },
   };
+  env.d1Operacje = d1Operacje;
   await env.SUBS_KV.put('config:broadcaster_username', 'testchannel');
   const poprzedniGetByName = env.OAUTH_TOKENS.getByName.bind(env.OAUTH_TOKENS);
   env.OAUTH_TOKENS.getByName = (nazwa) => {
@@ -480,6 +497,108 @@ async function utworzEnvD1(stanWebhooka) {
   };
   return env;
 }
+
+test('D1 przetwarza webhook new i zapisuje subskrypcję', async () => {
+  const env = await utworzEnvD1(null, { przejecieChanges: 1 });
+  const expiresAt = new Date(Date.now() + 30 * 86400_000).toISOString();
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.new',
+    eventId: '01D1NEW000000000000000000001',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      subscriber: { user_id: '987654321', username: 'D1NewUser' },
+      expires_at: expiresAt,
+    },
+  }), env);
+  assert.equal(response.status, 200);
+  const inserts = env.d1Operacje.flatMap(x => x.polecenia || [])
+    .filter(x => x.sql.includes('INSERT INTO subscriptions'));
+  assert.equal(inserts.length, 1);
+  assert.deepEqual(inserts[0].args.slice(0, 6), [
+    broadcasterId, 'id:987654321', '987654321', 'D1NewUser',
+    Date.parse(expiresAt), 'channel.subscription.new',
+  ]);
+});
+
+test('D1 przetwarza webhook renewal i zachowuje źródło odnowienia', async () => {
+  const env = await utworzEnvD1(null, { przejecieChanges: 1 });
+  const expiresAt = new Date(Date.now() + 60 * 86400_000).toISOString();
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.renewal',
+    subscription: identyfikatory['channel.subscription.renewal'],
+    eventId: '01D1RENEWAL000000000000000001',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      subscriber: { user_id: '987654322', username: 'D1RenewedUser' },
+      expires_at: expiresAt,
+    },
+  }), env);
+  assert.equal(response.status, 200);
+  const inserts = env.d1Operacje.flatMap(x => x.polecenia || [])
+    .filter(x => x.sql.includes('INSERT INTO subscriptions'));
+  assert.equal(inserts.length, 1);
+  assert.equal(inserts[0].args[5], 'channel.subscription.renewal');
+  assert.equal(inserts[0].args[4], Date.parse(expiresAt));
+});
+
+test('D1 przetwarza webhook gifts i zapisuje każdego odbiorcę', async () => {
+  const env = await utworzEnvD1(null, { przejecieChanges: 1 });
+  const expiresAt = new Date(Date.now() + 30 * 86400_000).toISOString();
+  const recipients = [
+    { user_id: '987654323', username: 'D1GiftOne' },
+    { user_id: '987654324', username: 'D1GiftTwo' },
+  ];
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.gifts',
+    subscription: identyfikatory['channel.subscription.gifts'],
+    eventId: '01D1GIFTS0000000000000000001',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      giftees: recipients,
+      expires_at: expiresAt,
+    },
+  }), env);
+  assert.equal(response.status, 200);
+  const inserts = env.d1Operacje.flatMap(x => x.polecenia || [])
+    .filter(x => x.sql.includes('INSERT INTO subscriptions'));
+  assert.equal(inserts.length, 2);
+  assert.deepEqual(inserts.map(x => x.args[2]), ['987654323', '987654324']);
+  assert.ok(inserts.every(x => x.args[5] === 'channel.subscription.gifts'));
+});
+
+test('D1 zachowuje HTTP 400 dla niepoprawnego payloadu subskrypcji', async () => {
+  const env = await utworzEnvD1(null, { przejecieChanges: 1 });
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventId: '01D1BADPAYLOAD00000000000001',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      expires_at: new Date(Date.now() + 86400_000).toISOString(),
+    },
+  }), env);
+  assert.equal(response.status, 400);
+  assert.equal(await response.text(), 'Invalid subscription payload');
+  assert.ok(env.d1Operacje.some(x => x.typ === 'run' && x.sql.includes("SET status = 'failed'")));
+});
+
+test('D1 odrzuca gift ponad limit HTTP 413 bez zapisu subskrypcji', async () => {
+  const env = await utworzEnvD1(null, { przejecieChanges: 1 });
+  const giftees = Array.from({ length: 501 }, (_, i) => ({
+    user_id: String(900000000 + i), username: `GiftUser${i}`,
+  }));
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.gifts',
+    subscription: identyfikatory['channel.subscription.gifts'],
+    eventId: '01D1GIFTLIMIT000000000000001',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      giftees,
+      expires_at: new Date(Date.now() + 86400_000).toISOString(),
+    },
+  }), env);
+  assert.equal(response.status, 413);
+  assert.equal(env.d1Operacje.flatMap(x => x.polecenia || [])
+    .filter(x => x.sql.includes('INSERT INTO subscriptions')).length, 0);
+});
 
 test('D1 aktywny duplikat webhooka zwraca 503, aby Kick ponowił dostawę', async () => {
   const env = await utworzEnvD1({
