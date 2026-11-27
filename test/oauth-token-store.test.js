@@ -38,7 +38,8 @@ function utworzMagazyn() {
       if (q.startsWith('SELECT SESSION_ID, BROADCASTER_ID, EXPIRES_AT_MS, LINKS_CURSOR, SUBSCRIPTIONS_CURSOR, LINKS_COMPLETE, SUBSCRIPTIONS_COMPLETE, COUNTS_JSON FROM MIGRATION_PREFLIGHT_SESSIONS')) {
         const [sessionId, broadcasterId, now] = args;
         const row = preflightSessions.get(sessionId);
-        return { toArray: () => row && row.broadcaster_id === broadcasterId && row.expires_at_ms > now ? [{ ...row }] : [] };
+        const matches = row && (args.length === 1 || (row.broadcaster_id === broadcasterId && row.expires_at_ms > now));
+        return { toArray: () => matches ? [{ ...row }] : [] };
       }
       if (q.startsWith('SELECT SOURCE_KEY FROM MIGRATION_PREFLIGHT_IDS')) {
         const [sessionId, kind, value] = args;
