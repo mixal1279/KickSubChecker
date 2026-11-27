@@ -114,7 +114,7 @@ function utworzEnv({ freeze = 'false', awariaZapisu = false } = {}) {
   };
 }
 
-function wlaczD1(env, { uniqueConflict = false } = {}) {
+async function wlaczD1(env, { uniqueConflict = false } = {}) {
   const poprzedniGetByName = env.OAUTH_TOKENS.getByName.bind(env.OAUTH_TOKENS);
   env.OAUTH_TOKENS.getByName = (nazwa) => {
     if (nazwa === 'cutover-registry') {
@@ -413,7 +413,7 @@ test('callback akceptuje wyłącznie GET', async () => {
 });
 test('callback OAuth widza zapisuje powiązanie przez D1', async () => {
   const env = utworzEnv();
-  wlaczD1(env);
+  await wlaczD1(env);
   await dodajState(env, { owner: false, discord_id: '123456789012345678' });
   await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
     ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
@@ -433,7 +433,7 @@ test('callback OAuth widza zapisuje powiązanie przez D1', async () => {
 
 test('callback OAuth D1 mapuje konflikt unikalnego Kick User ID na HTTP 409', async () => {
   const env = utworzEnv();
-  wlaczD1(env, { uniqueConflict: true });
+  await wlaczD1(env, { uniqueConflict: true });
   await dodajState(env, { owner: false, discord_id: '123456789012345678' });
   await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
     ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
