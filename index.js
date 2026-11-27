@@ -776,8 +776,11 @@ async function handleWebhook(request, env) {
         });
       } else if (eventType === 'channel.subscription.gifts') {
         const giftees = payload?.giftees;
-        if (!Array.isArray(giftees) || !giftees.length || !validExpiry || giftees.length > 500) {
+        if (!Array.isArray(giftees) || !giftees.length || !validExpiry) {
           throw new Error('Invalid gifted subscription payload');
+        }
+        if (giftees.length > 500) {
+          throw new Error('Gift recipient limit exceeded for D1 backend');
         }
         for (const giftee of giftees) {
           if (
@@ -798,6 +801,18 @@ async function handleWebhook(request, env) {
       await repo.oznaczWebhookNieudany({ broadcasterId, eventId: verification.id, leaseToken }).catch((markError) => {
         console.error('Nie udało się oznaczyć webhooka jako failed:', markError.message);
       });
+      if (error.message === 'Invalid subscription payload') {
+        return text('Invalid subscription payload', 400);
+      }
+      if (error.message === 'Invalid gifted subscription payload') {
+        return text('Invalid gifted subscription payload', 400);
+      }
+      if (error.message === 'Gift webhook contains no valid recipients') {
+        return text('Invalid gifted subscription recipients', 400);
+      }
+      if (error.message === 'Gift recipient limit exceeded for D1 backend') {
+        return text('Gift recipient limit exceeded for D1 backend', 413);
+      }
       console.error('Błąd przetwarzania webhooka D1:', error.message);
       return text('Webhook processing failed', 500);
     }
