@@ -59,6 +59,17 @@ export class OAuthTokenStore extends DurableObject {
         lease_until INTEGER NOT NULL
       )
     `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS kv_webhook_events (
+        event_id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('processing', 'processed', 'failed')),
+        lease_token TEXT,
+        lease_expires_at_ms INTEGER,
+        expires_at_ms INTEGER NOT NULL
+      )
+    `);
+    this.sql.exec('CREATE INDEX IF NOT EXISTS idx_kv_webhook_events_expiry ON kv_webhook_events(expires_at_ms)');
   }
 
 
@@ -274,6 +285,71 @@ export class OAuthTokenStore extends DurableObject {
     return this.ctx.storage.transactionSync(() => this.sql.exec(
       'DELETE FROM oauth_locks WHERE lock_name = ? AND reservation_id = ? RETURNING lock_name',
       nazwa, id,
+    ).toArray().length === 1);
+  }
+
+  async przejmijWebhookKV({ eventId, eventType }) {
+    if (typeof eventId !== 'string' || !/^[A-Za-z0-9._:-]{1,200}$/.test(eventId)) {
+      throw new TypeError('Nieprawidłowe ID webhooka.');
+    }
+    if (!['channel.subscription.new', 'channel.subscription.renewal', 'channel.subscription.gifts'].includes(eventType)) {
+      throw new TypeError('Nieobsługiwany typ webhooka.');
+    }
+    const teraz = Date.now();
+    const leaseToken = crypto.randomUUID();
+    return this.ctx.storage.transactionSync(() => {
+      this.sql.exec('DELETE FROM kv_webhook_events WHERE expires_at_ms <= ? AND status != \'processing\'', teraz);
+      const obecny = this.sql.exec(
+        'SELECT event_type, status, lease_expires_at_ms, expires_at_ms FROM kv_webhook_events WHERE event_id = ?',
+        eventId,
+      ).toArray()[0];
+      if (obecny && obecny.event_type !== eventType) {
+        throw new Error('ID webhooka zostało wcześniej użyte dla innego typu eventu.');
+      }
+      if (obecny && obecny.expires_at_ms > teraz && obecny.status === 'processed') {
+        return { status: 'processed' };
+      }
+      if (obecny && obecny.status === 'processing' && obecny.lease_expires_at_ms > teraz) {
+        return { status: 'processing' };
+      }
+      this.sql.exec(
+        `INSERT INTO kv_webhook_events
+          (event_id, event_type, status, lease_token, lease_expires_at_ms, expires_at_ms)
+         VALUES (?, ?, 'processing', ?, ?, ?)
+         ON CONFLICT(event_id) DO UPDATE SET
+           event_type = excluded.event_type,
+           status = 'processing',
+           lease_token = excluded.lease_token,
+           lease_expires_at_ms = excluded.lease_expires_at_ms,
+           expires_at_ms = excluded.expires_at_ms`,
+        eventId, eventType, leaseToken, teraz + 120_000, teraz + 30 * 24 * 60 * 60 * 1000,
+      );
+      return { status: 'acquired', leaseToken };
+    });
+  }
+
+  async zakonczWebhookKV({ eventId, leaseToken }) {
+    if (typeof eventId !== 'string' || !/^[A-Za-z0-9._:-]{1,200}$/.test(eventId)
+      || typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) return false;
+    return this.ctx.storage.transactionSync(() => this.sql.exec(
+      `UPDATE kv_webhook_events
+       SET status = 'processed', lease_token = NULL, lease_expires_at_ms = NULL,
+         expires_at_ms = ?
+       WHERE event_id = ? AND status = 'processing' AND lease_token = ?
+         AND lease_expires_at_ms > ?`,
+      Date.now() + 30 * 24 * 60 * 60 * 1000, eventId, leaseToken, Date.now(),
+    ).toArray().length === 1);
+  }
+
+  async oznaczWebhookKVNieudany({ eventId, leaseToken }) {
+    if (typeof eventId !== 'string' || !/^[A-Za-z0-9._:-]{1,200}$/.test(eventId)
+      || typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) return false;
+    return this.ctx.storage.transactionSync(() => this.sql.exec(
+      `UPDATE kv_webhook_events
+       SET status = 'failed', lease_token = NULL, lease_expires_at_ms = NULL
+       WHERE event_id = ? AND status = 'processing' AND lease_token = ?
+         AND lease_expires_at_ms > ?`,
+      eventId, leaseToken, Date.now(),
     ).toArray().length === 1);
   }
 
