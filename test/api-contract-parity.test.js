@@ -79,6 +79,7 @@ function utworzEnv(backend) {
               sql, args,
               async first() {
                 if (sql.includes('FROM subscriptions')) {
+                  if (args[1] !== kickUserId && String(args[1]).toLowerCase() !== subscription.username.toLowerCase()) return null;
                   return {
                     kick_username: subscription.username,
                     expires_at_ms: Date.parse(subscription.expires_at),
