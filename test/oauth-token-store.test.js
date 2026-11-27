@@ -31,8 +31,8 @@ function utworzMagazyn() {
         return { toArray: () => [] };
       }
       if (q.startsWith('INSERT INTO MIGRATION_PREFLIGHT_SESSIONS')) {
-        const [session_id, broadcaster_id, created_at_ms, expires_at_ms, _links, _subs, links_complete, subscriptions_complete, counts_json] = args;
-        preflightSessions.set(session_id, { session_id, broadcaster_id, created_at_ms, expires_at_ms, links_cursor: null, subscriptions_cursor: null, links_complete, subscriptions_complete, counts_json });
+        const [session_id, broadcaster_id, created_at_ms, expires_at_ms, counts_json] = args;
+        preflightSessions.set(session_id, { session_id, broadcaster_id, created_at_ms, expires_at_ms, links_cursor: null, subscriptions_cursor: null, links_complete: 0, subscriptions_complete: 0, counts_json });
         return { toArray: () => [] };
       }
       if (q.startsWith('SELECT SESSION_ID, BROADCASTER_ID, EXPIRES_AT_MS, LINKS_CURSOR, SUBSCRIPTIONS_CURSOR, LINKS_COMPLETE, SUBSCRIPTIONS_COMPLETE, COUNTS_JSON FROM MIGRATION_PREFLIGHT_SESSIONS')) {
