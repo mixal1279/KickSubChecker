@@ -430,6 +430,34 @@ test('błędy z wcześniejszych stron blokują cutover i pozwalają wznowić po 
   });
 });
 
+test('wznowienie z checkpointu completed nie zatwierdza starego raportu z pominięciami', async () => {
+  const srodowisko = utworzSrodowisko({
+    fazaPoczatkowa: 'completed',
+    countsJson: JSON.stringify({
+      links_seen: 1, links_valid: 1, links_imported: 0,
+      links_skipped: 1, links_conflicts: 0,
+      subscriptions_seen: 0, subscriptions_valid: 0, subscriptions_imported: 0,
+      subscriptions_skipped: 0,
+      errors: [{ type: 'link', key: 'link:discord:10000000000000000', reason: 'invalid_record' }],
+      errors_truncated: false,
+    }),
+  });
+  await zFetchiemKick(async () => {
+    const response = await worker.fetch(requestMigracji(), srodowisko.env);
+    assert.equal(response.status, 409);
+    const raport = await response.json();
+    assert.equal(raport.blocked, true);
+    assert.equal(raport.needs_rescan, true);
+    assert.equal(raport.links_skipped, 1);
+    assert.equal(raport.errors.length, 1);
+    assert.equal(srodowisko.stan().phase, 'links');
+    assert.equal(srodowisko.stan().cursor, null);
+    assert.equal(JSON.parse(srodowisko.stan().counts_json).scan_blocked, true);
+    assert.equal(srodowisko.pobierzLatch(), null);
+    assert.equal(srodowisko.konfiguracjaKv.has('config:d1_cutover_complete'), false);
+  });
+});
+
 test('drugi request handlera dostaje 409, gdy pierwszy utrzymuje lease', async () => {
   const srodowisko = utworzSrodowisko({ blokujPierwszyOdczyt: true });
   await zFetchiemKick(async () => {
