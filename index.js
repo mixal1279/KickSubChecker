@@ -1252,19 +1252,19 @@ async function handleApi(request, env) {
       broadcasterId: owner.user_id, sessionId: preflight.session_id,
     });
     if (!preflight) return json({ error: 'preflight_expired' }, 410);
-    const counts = preflight.counts;
+    const preflightCounts = preflight.counts;
     const ready = preflight.complete
-      && counts.links_skipped === 0
-      && counts.links_duplicates === 0
-      && counts.subscriptions_skipped === 0
-      && counts.errors.length === 0
-      && counts.errors_truncated === false;
+      && preflightCounts.links_skipped === 0
+      && preflightCounts.links_duplicates === 0
+      && preflightCounts.subscriptions_skipped === 0
+      && preflightCounts.errors.length === 0
+      && preflightCounts.errors_truncated === false;
     return json({
       dry_run: true,
       broadcaster_id: owner.user_id,
       preflight_id: preflight.session_id,
       preflight_expires_at_ms: preflight.expires_at_ms,
-      ...counts,
+      ...preflightCounts,
       links_complete: preflight.links_complete,
       subscriptions_complete: preflight.subscriptions_complete,
       complete: preflight.complete,
