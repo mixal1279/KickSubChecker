@@ -45,13 +45,11 @@ function utworzMagazyn() {
       if (q.startsWith('UPDATE KV_WEBHOOK_EVENTS')) {
         const processed = q.includes("'PROCESSED'");
         if (processed) {
-        const [expires_at_ms, event_id, lease_token, now] = args;
-        const row = webhookiKV.get(event_id);
-        if (!row || row.status !== 'processing' || row.lease_token !== lease_token || row.lease_expires_at_ms <= now) return { toArray: () => [] };
-        Object.assign(row, { status: 'processed', lease_token: null, lease_expires_at_ms: null, expires_at_ms });
-        return { toArray: () => [{ event_id }] };
-      }
-        return { toArray: () => [{ event_id }] };
+          const [expires_at_ms, event_id, lease_token, now] = args;
+          const row = webhookiKV.get(event_id);
+          if (!row || row.status !== 'processing' || row.lease_token !== lease_token || row.lease_expires_at_ms <= now) return { toArray: () => [] };
+          Object.assign(row, { status: 'processed', lease_token: null, lease_expires_at_ms: null, expires_at_ms });
+          return { toArray: () => [{ event_id }] };
         }
         const [event_id, lease_token, now] = args;
         const row = webhookiKV.get(event_id);
