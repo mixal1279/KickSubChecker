@@ -32,7 +32,7 @@ function utworzMagazyn() {
         const row = webhookiKV.get(args[0]);
         return { toArray: () => row ? [{ ...row }] : [] };
       }
-      if (q.startsWith("SELECT EVENT_ID FROM KV_WEBHOOK_EVENTS WHERE STATUS = 'PROCESSING'")) {
+      if (q.startsWith('SELECT EVENT_ID FROM KV_WEBHOOK_EVENTS')) {
         const row = [...webhookiKV.entries()].find(([, value]) =>
           value.status === 'processing' && value.lease_expires_at_ms > args[0]);
         return { toArray: () => row ? [{ event_id: row[0] }] : [] };
