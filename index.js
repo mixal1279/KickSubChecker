@@ -1111,39 +1111,44 @@ async function handleApi(request, env) {
       if (env.D1_ENABLED !== 'false') {
         return json({ error: 'migration_requires_kv_backend' }, 409);
       }
-      const magazynPreflightu = magazynPreflightMigracji(env, owner.user_id);
-      const preflight = await magazynPreflightu.pobierzPreflightMigracji({
-        broadcasterId: owner.user_id, sessionId: preflightId,
-      });
-      if (!preflight) return json({ error: 'preflight_not_found_or_expired' }, 410);
-      const counts = preflight.counts;
-      const polaLicznikowPreflightu = [
-        'links_seen', 'links_valid', 'links_skipped', 'links_duplicates',
-        'subscriptions_seen', 'subscriptions_valid', 'subscriptions_skipped',
-      ];
-      const licznikiPreflightuPoprawne = counts && typeof counts === 'object'
-        && !Array.isArray(counts)
-        && polaLicznikowPreflightu.every((pole) => Number.isSafeInteger(counts[pole]) && counts[pole] >= 0)
-        && counts.links_seen === counts.links_valid + counts.links_skipped
-        && counts.subscriptions_seen === counts.subscriptions_valid + counts.subscriptions_skipped;
-      const preflightReady = preflight.broadcaster_id === owner.user_id
-        && Number.isSafeInteger(preflight.expires_at_ms) && preflight.expires_at_ms > Date.now()
-        && preflight.complete === true
-        && preflight.links_complete === true
-        && preflight.subscriptions_complete === true
-        && licznikiPreflightuPoprawne
-        && counts.links_skipped === 0
-        && counts.links_duplicates === 0
-        && counts.subscriptions_skipped === 0
-        && Array.isArray(counts.errors) && counts.errors.length === 0
-        && counts.errors_truncated === false;
-      if (!preflightReady) {
-        return json({
-          error: 'preflight_not_ready',
-          preflight_id: preflightId,
-          complete: preflight.complete === true,
-          cutover_ready: false,
-        }, 409);
+      const existingMigration = await repo.pobierzStanMigracji({ broadcasterId: owner.user_id });
+      // Ukończona migracja może wymagać ponowienia wyłącznie końcowych markerów
+      // cutoveru. Nie uzależniamy tej ścieżki naprawczej od 24-godzinnego TTL preflightu.
+      if (existingMigration?.status !== 'completed') {
+        const magazynPreflightu = magazynPreflightMigracji(env, owner.user_id);
+        const preflight = await magazynPreflightu.pobierzPreflightMigracji({
+          broadcasterId: owner.user_id, sessionId: preflightId,
+        });
+        if (!preflight) return json({ error: 'preflight_not_found_or_expired' }, 410);
+        const counts = preflight.counts;
+        const polaLicznikowPreflightu = [
+          'links_seen', 'links_valid', 'links_skipped', 'links_duplicates',
+          'subscriptions_seen', 'subscriptions_valid', 'subscriptions_skipped',
+        ];
+        const licznikiPreflightuPoprawne = counts && typeof counts === 'object'
+          && !Array.isArray(counts)
+          && polaLicznikowPreflightu.every((pole) => Number.isSafeInteger(counts[pole]) && counts[pole] >= 0)
+          && counts.links_seen === counts.links_valid + counts.links_skipped
+          && counts.subscriptions_seen === counts.subscriptions_valid + counts.subscriptions_skipped;
+        const preflightReady = preflight.broadcaster_id === owner.user_id
+          && Number.isSafeInteger(preflight.expires_at_ms) && preflight.expires_at_ms > Date.now()
+          && preflight.complete === true
+          && preflight.links_complete === true
+          && preflight.subscriptions_complete === true
+          && licznikiPreflightuPoprawne
+          && counts.links_skipped === 0
+          && counts.links_duplicates === 0
+          && counts.subscriptions_skipped === 0
+          && Array.isArray(counts.errors) && counts.errors.length === 0
+          && counts.errors_truncated === false;
+        if (!preflightReady) {
+          return json({
+            error: 'preflight_not_ready',
+            preflight_id: preflightId,
+            complete: preflight.complete === true,
+            cutover_ready: false,
+          }, 409);
+        }
       }
       const leaseToken = randomString(32);
       const teraz = Date.now();
