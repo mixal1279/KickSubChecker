@@ -1111,15 +1111,18 @@ async function handleApi(request, env) {
       if (env.D1_ENABLED !== 'false') {
         return json({ error: 'migration_requires_kv_backend' }, 409);
       }
-      const existingMigration = await repo.pobierzStanMigracji({ broadcasterId: owner.user_id });
-      // Ukończona migracja może wymagać ponowienia wyłącznie końcowych markerów
-      // cutoveru. Nie uzależniamy tej ścieżki naprawczej od 24-godzinnego TTL preflightu.
-      if (existingMigration?.status !== 'completed') {
-        const magazynPreflightu = magazynPreflightMigracji(env, owner.user_id);
-        const preflight = await magazynPreflightu.pobierzPreflightMigracji({
-          broadcasterId: owner.user_id, sessionId: preflightId,
-        });
-        if (!preflight) return json({ error: 'preflight_not_found_or_expired' }, 410);
+      const magazynPreflightu = magazynPreflightMigracji(env, owner.user_id);
+      const preflight = await magazynPreflightu.pobierzPreflightMigracji({
+        broadcasterId: owner.user_id, sessionId: preflightId,
+      });
+      if (!preflight) {
+        // Ukończona migracja może wymagać ponowienia wyłącznie końcowych markerów
+        // cutoveru. Nie uzależniamy tej ścieżki naprawczej od 24-godzinnego TTL preflightu.
+        const existingMigration = await repo.pobierzStanMigracji({ broadcasterId: owner.user_id });
+        if (existingMigration?.status !== 'completed') {
+          return json({ error: 'preflight_not_found_or_expired' }, 410);
+        }
+      } else {
         const counts = preflight.counts;
         const polaLicznikowPreflightu = [
           'links_seen', 'links_valid', 'links_skipped', 'links_duplicates',
