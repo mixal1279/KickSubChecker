@@ -803,7 +803,7 @@ async function handleWebhook(request, env) {
             typeof giftee?.username !== 'string'
             || !USERNAME_RE.test(giftee.username)
             || (giftee.user_id != null && !/^[0-9]{1,32}$/.test(String(giftee.user_id)))
-          ) continue;
+          ) throw new Error('Gift webhook contains no valid recipients');
           subscriptions.push({
             kickUserId: giftee.user_id == null ? null : String(giftee.user_id),
             kickUsername: giftee.username, expiresAtMs, source: eventType,
@@ -859,7 +859,7 @@ async function handleWebhook(request, env) {
         typeof giftee?.username !== 'string'
         || !USERNAME_RE.test(giftee.username)
         || (giftee.user_id != null && !/^[0-9]{1,32}$/.test(String(giftee.user_id)))
-      ) continue;
+      ) return text('Invalid gifted subscription recipients', 400);
       subscriptions.push({ username: giftee.username, user_id: giftee.user_id, expires_at: expiryIso, source: eventType });
     }
     if (!subscriptions.length) return text('Invalid gifted subscription recipients', 400);
