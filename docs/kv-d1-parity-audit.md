@@ -176,3 +176,42 @@ CI run [46078748258](https://github.com/mixal1279/KickSubChecker/actions/runs/46
 
 **Ocena końcowa:** P1 i P2 są naprawione oraz pokryte zielonym CI. Produkcyjny cutover nadal ma status **NO-GO** do czasu osobnej, jawnej zgody użytkownika i przeprowadzenia przyszłej procedury z aktywnym freeze.
 
+## Audyt uzupełniający — 2026-11-28
+
+**Audytowany HEAD:** `7ebaca6685f4f308989743c0ea057aec49e23809`  
+**PR:** [#1](https://github.com/mixal1279/KickSubChecker/pull/1), nadal otwarty i niescalony.  
+**CI:** [run 46131683540](https://github.com/mixal1279/KickSubChecker/actions/runs/46131683540) — `success`.  
+**Zakres:** odczyt aktualnego kodu i konfiguracji, weryfikacja statusu CI oraz wątków review. Bez deployu, bez zmian Cloudflare, bez zapisów do KV/D1 i bez uruchamiania migratora.
+
+### Wyniki kontroli aktualnego HEAD
+
+| Kontrola | Wynik |
+|---|---|
+| Node 24 — instalacja z lockfile, składnia, testy, webhooki, npm audit i workerd DO | PASS |
+| Node 18.17 — instalacja zależności produkcyjnych, składnia, testy i webhooki | PASS |
+| Wątki inline review | 16 rozwiązanych, 0 nierozwiązanych |
+| PR | otwarty, niescalony |
+| Produkcyjny deploy / migracja / zmiana `D1_ENABLED` | niewykonane |
+
+### Niezależna kontrola ścieżek krytycznych
+
+1. **Import subskrypcji i powiązań:** operacje importu sprawdzają aktywny lease migracji według zegara SQLite D1. Marker idempotencji i zapis danych są wykonywane w tym samym `db.batch`; wynik kontrolny odróżnia utratę lease od poprawnego importu. Konflikt unikalności powiązania nie jest zaliczany jako zaimportowany rekord.
+2. **Finalizacja migracji:** handler porównuje trwałe markery z licznikami raportu. Każdy skip, konflikt, błąd lub truncation blokuje finalizację i latch. Wznowienie po zablokowanym skanie rozpoczyna pełny rescan, zachowując markery poprawnych rekordów.
+3. **Globalny preflight:** sesja i identyfikatory Discord/Kick są przechowywane w SQLite Durable Object. Zapis strony sprawdza kursor i aktualizuje identyfikatory/liczniki w transakcji; duplikaty między stronami są raportowane i blokują `cutover_ready`.
+4. **Webhook D1:** przejęcie eventu jest atomowe. Każda porcja odnawia lease, zapisy subskrypcji sprawdzają aktywny token, a finalizacja i oznaczenie błędu wymagają tego samego tokena. Aktywny duplikat nie dostaje fałszywego HTTP 200.
+5. **Gate cutoveru:** zwykły routing sprawdza globalny rejestr DO i latch kanału. Brak bindingu, niezgodny broadcaster ID, niekompletny latch lub próba powrotu do KV po cutoverze blokują ruch. Marker KV nie jest samodzielnym źródłem autoryzacji D1.
+6. **Konfiguracja i migracje SQL:** `wrangler.toml` nadal ustawia `D1_ENABLED=false`. Stabilny `KICK_BROADCASTER_ID` musi zostać skonfigurowany w środowisku przed przyszłym wdrożeniem. Migracje `0001`–`0007` wymagają ręcznego zastosowania i potwierdzenia; repozytorium nie prowadzi automatycznego rejestru ich wykonania.
+
+### Ryzyka i ograniczenia pozostające bez zmian
+
+- Brak stagingu jest zaakceptowanym ograniczeniem. CI i lokalny `workerd` nie potwierdzają konfiguracji ani zachowania wdrożonego namespace Cloudflare.
+- KV przyjmuje maksymalnie 200 odbiorców gift webhooka, a D1 maksymalnie 500 — świadoma różnica.
+- D1 rozpoznaje aktualny nick i stabilny Kick User ID; historyczne nicki nie są aliasami.
+- Instalacja pozostaje ograniczona do jednego kanału Kick i jednego serwera Discord.
+- Po zapisaniu latcha D1 nie wolno wracać do KV przez `D1_ENABLED=false`. Ewentualny rollback aplikacji musi nadal obsługiwać D1.
+
+### Werdykt po uzupełnieniu
+
+**Aktualny kod i CI: PASS. Nie wykryto nowego blokera implementacyjnego w sprawdzonych ścieżkach migracji, preflightu, webhooków i latcha. Produkcyjny cutover: NO-GO bez osobnej, jawnej zgody oraz wykonania procedury z `docs/cutover-runbook.md`.**
+
+Ten audyt jest przeglądem kodu i wyników CI dla wskazanego SHA. Nie stanowi testu stagingowego, testu produkcyjnego ani potwierdzenia, że migracje SQL zostały zastosowane na docelowej bazie.
