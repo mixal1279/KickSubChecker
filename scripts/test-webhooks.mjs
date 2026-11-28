@@ -51,6 +51,10 @@ function createCoordinator() {
       eventState.set(eventId, { eventType, status: 'processing', leaseToken });
       return { status: 'acquired', leaseToken };
     },
+    async odnówWebhookKV({ eventId, leaseToken }) {
+      const current = eventState.get(eventId);
+      return Boolean(current && current.status === 'processing' && current.leaseToken === leaseToken);
+    },
     async zakonczWebhookKV({ eventId, leaseToken }) {
       const current = eventState.get(eventId);
       if (!current || current.status !== 'processing' || current.leaseToken !== leaseToken) return false;
