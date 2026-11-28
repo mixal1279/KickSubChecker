@@ -611,6 +611,7 @@ async function handleCallback(request, env) {
     }
     if (
       (pending.expected_username && owner.username.toLowerCase() !== pending.expected_username)
+      || (pending.expected_broadcaster_id && owner.user_id !== pending.expected_broadcaster_id)
       || (configuredId && owner.user_id !== configuredId)
       || (storedId && owner.user_id !== storedId)
     ) {
@@ -1567,11 +1568,23 @@ function previewPage() {
 async function handleLjayLive(request, env) {
   if (zapisyZamrozone(env)) return odpowiedzZamrozenia();
   if (request.method !== 'GET') return text('Method Not Allowed', 405, { Allow: 'GET' });
+  const configuredId = String(env.KICK_BROADCASTER_ID || '').trim();
+  const storedId = await env.SUBS_KV.get('config:broadcaster_id');
+  if ((configuredId && !/^[0-9]{1,32}$/.test(configuredId))
+    || (storedId && !/^[0-9]{1,32}$/.test(storedId))
+    || (configuredId && storedId && configuredId !== storedId)) {
+    return text('Konfiguracja ID kanału Kick jest nieprawidłowa lub niespójna.', 503);
+  }
+  const expectedBroadcasterId = configuredId || storedId;
+  if (!expectedBroadcasterId) {
+    return text('Legacy OAuth wymaga wcześniej skonfigurowanego KICK_BROADCASTER_ID.', 503);
+  }
   const verifier = randomString(64);
   const challenge = base64UrlEncode(await sha256(verifier));
   const state = randomString(24);
   await zapiszTokenJednorazowy(env, state, 'oauth-state', {
-    verifier, discord_id: null, owner: true, expected_username: 'ljaylive', created_at: Date.now(),
+    verifier, discord_id: null, owner: true, expected_username: 'ljaylive',
+    expected_broadcaster_id: expectedBroadcasterId, created_at: Date.now(),
   });
   const params = new URLSearchParams({
     response_type: 'code', client_id: env.KICK_CLIENT_ID, redirect_uri: env.REDIRECT_URI,
