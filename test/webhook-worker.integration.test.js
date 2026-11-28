@@ -363,6 +363,43 @@ test('starszy webhook nie cofa indeksu subskrypcji po Kick user ID', async () =>
   assert.equal(JSON.parse(indeks.wartosc).expires_at, nowszeWygasniecie);
 });
 
+test('webhook z identycznym expires_at nie nadpisuje metadanych ani indeksu po Kick User ID', async () => {
+  const env = utworzEnv();
+  const expiresAt = new Date(Date.now() + 30 * 86400_000).toISOString();
+
+  const first = await worker.fetch(await utworzZadanie(env, {
+    eventId: '01TESTEVENT0000000000000101',
+    eventType: 'channel.subscription.renewal',
+    subscription: identyfikatory['channel.subscription.renewal'],
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      subscriber: { user_id: '987654330', username: 'CurrentName' },
+      expires_at: expiresAt,
+    },
+  }), env);
+  const equalExpiry = await worker.fetch(await utworzZadanie(env, {
+    eventId: '01TESTEVENT0000000000000102',
+    eventType: 'channel.subscription.new',
+    subscription: identyfikatory['channel.subscription.new'],
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      subscriber: { user_id: '987654330', username: 'ReusedName' },
+      expires_at: expiresAt,
+    },
+  }), env);
+
+  assert.equal(first.status, 200);
+  assert.equal(equalExpiry.status, 200);
+  const index = await env.SUBS_KV.get('sub:user_id:987654330', 'json');
+  assert.equal(index.username, 'CurrentName');
+  assert.equal(index.source, 'channel.subscription.renewal');
+  assert.equal(index.expires_at, expiresAt);
+
+  const original = await env.SUBS_KV.get('sub:currentname', 'json');
+  assert.equal(original.username, 'CurrentName');
+  assert.equal(original.source, 'channel.subscription.renewal');
+});
+
 test('starszy webhook uzupełnia brakujące Kick User ID bez cofania daty subskrypcji', async () => {
   const env = utworzEnv();
   const nowszeWygasniecie = new Date(Date.now() + 30 * 86400_000).toISOString();
