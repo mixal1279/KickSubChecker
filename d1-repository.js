@@ -205,7 +205,7 @@ export function utworzRepozytoriumD1(db) {
         VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(broadcaster_id, subscriber_key) DO UPDATE SET
           kick_user_id = CASE
-            WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms
+            WHEN excluded.expires_at_ms > subscriptions.expires_at_ms
             THEN COALESCE(excluded.kick_user_id, subscriptions.kick_user_id)
             ELSE subscriptions.kick_user_id
           END,
