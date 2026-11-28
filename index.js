@@ -870,6 +870,7 @@ async function handleWebhook(request, env) {
   const koordynator = env.OAUTH_TOKENS?.getByName?.(`webhook-${broadcasterId}`);
   if (!koordynator
     || typeof koordynator.przejmijWebhookKV !== 'function'
+    || typeof koordynator.odnówWebhookKV !== 'function'
     || typeof koordynator.zakonczWebhookKV !== 'function'
     || typeof koordynator.oznaczWebhookKVNieudany !== 'function') {
     console.error('Brak obsługi koordynacji webhooków KV w Durable Object.');
@@ -887,7 +888,14 @@ async function handleWebhook(request, env) {
   }
 
   try {
-    for (const subscription of subscriptions) await saveSubscription(env, subscription);
+    for (const subscription of subscriptions) {
+      const leaseOdnowiony = await koordynator.odnówWebhookKV({
+        eventId: verification.id,
+        leaseToken: przejecie.leaseToken,
+      });
+      if (!leaseOdnowiony) throw new Error('Utracono lease webhooka KV przed zapisem subskrypcji.');
+      await saveSubscription(env, subscription);
+    }
     const zakonczono = await koordynator.zakonczWebhookKV({
       eventId: verification.id, leaseToken: przejecie.leaseToken,
     });
