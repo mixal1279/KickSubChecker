@@ -300,6 +300,41 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja i CASCADE', {
     assert.equal(Number(monotonicState.results[0].expires_at_ms), newerExpiry);
     assert.equal(monotonicState.results[0].source, 'channel.subscription.renewal');
 
+    // Identyczny expires_at nie pozwala starszemu webhookowi nadpisać metadanych.
+    const equalKickId = noweId();
+    const equalExpiry = Date.now() + 120_000;
+    const equalFirstId = `equal-first-${crypto.randomUUID()}`;
+    const equalSecondId = `equal-second-${crypto.randomUUID()}`;
+    const equalFirstLease = await repoD1.przejmijWebhook({
+      broadcasterId, eventId: equalFirstId, eventType: 'channel.subscription.renewal',
+    });
+    const equalSecondLease = await repoD1.przejmijWebhook({
+      broadcasterId, eventId: equalSecondId, eventType: 'channel.subscription.new',
+    });
+    assert.equal(equalFirstLease.status, 'acquired');
+    assert.equal(equalSecondLease.status, 'acquired');
+    await repoD1.zakonczWebhook({
+      broadcasterId, eventId: equalFirstId, leaseToken: equalFirstLease.leaseToken,
+      subscriptions: [{
+        kickUserId: equalKickId, kickUsername: 'equal-expiry-current',
+        expiresAtMs: equalExpiry, source: 'channel.subscription.renewal',
+      }],
+    });
+    await repoD1.zakonczWebhook({
+      broadcasterId, eventId: equalSecondId, leaseToken: equalSecondLease.leaseToken,
+      subscriptions: [{
+        kickUserId: equalKickId, kickUsername: 'equal-expiry-stale',
+        expiresAtMs: equalExpiry, source: 'channel.subscription.new',
+      }],
+    });
+    const equalState = await zapytaj(
+      'SELECT kick_username, expires_at_ms, source FROM subscriptions WHERE broadcaster_id = ? AND subscriber_key = ?',
+      [broadcasterId, `id:${equalKickId}`],
+    );
+    assert.equal(equalState.results?.[0]?.kick_username, 'equal-expiry-current');
+    assert.equal(Number(equalState.results?.[0]?.expires_at_ms), equalExpiry);
+    assert.equal(equalState.results?.[0]?.source, 'channel.subscription.renewal');
+
     const retryEventId = `retry-${crypto.randomUUID()}`;
     const pierwszePrzejecie = await repoD1.przejmijWebhook({
       broadcasterId, eventId: retryEventId,
