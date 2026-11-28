@@ -908,7 +908,7 @@ async function zapiszIndeksSubskrypcjiPoId(env, record) {
   const oldById = await env.SUBS_KV.get(userIdKey, 'json');
   const oldByIdExpiry = Date.parse(oldById?.expires_at || '');
   const recordExpiry = Date.parse(record.expires_at);
-  if (!Number.isFinite(oldByIdExpiry) || recordExpiry >= oldByIdExpiry) {
+  if (!Number.isFinite(oldByIdExpiry) || recordExpiry > oldByIdExpiry) {
     await env.SUBS_KV.put(userIdKey, JSON.stringify(record));
   }
 }
@@ -934,7 +934,7 @@ async function saveSubscription(env, subscription) {
   const expiry = Date.parse(subscription.expires_at);
   if (!Number.isFinite(expiry)) throw new TypeError('Nieprawidłowa data wygaśnięcia subskrypcji.');
   const oldExpiry = Date.parse(old?.expires_at || '');
-  const nowszyEvent = !old || !Number.isFinite(oldExpiry) || expiry >= oldExpiry;
+  const nowszyEvent = !old || !Number.isFinite(oldExpiry) || expiry > oldExpiry;
   const incomingUserId = String(subscription.user_id ?? '');
   const oldUserId = String(old?.user_id || '');
   const poprawnyIncomingId = /^[0-9]{1,32}$/.test(incomingUserId);
