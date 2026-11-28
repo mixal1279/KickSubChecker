@@ -245,3 +245,28 @@ Ten audyt jest przeglądem kodu i wyników CI dla wskazanego SHA. Nie stanowi te
 - Brak danych historycznych w KV pozostaje ograniczeniem źródła danych, a nie błędem migracji D1.
 
 **Werdykt:** polityka nadawania i odbierania ról jest zachowawcza i zgodna z modelem `active/inactive/unknown`. Nie wykryto błędu blokującego przejście API bota z KV na D1 w sprawdzonym zakresie. Nadal nie wolno traktować braku rekordu jako potwierdzenia braku subskrypcji.
+
+
+## Audyt końcowej procedury cutoveru — 2026-11-28
+
+**Werdykt: procedura dokumentacyjna została uzgodniona z kodem; nie wykryto nowego blokera implementacyjnego w sprawdzonych ścieżkach. Produkcyjny cutover pozostaje NO-GO bez osobnej, jawnej zgody i wykonania runbooka.**
+
+Przejrzano ponownie `docs/cutover-runbook.md`, `docs/backend-v2-migration.md`, `wrangler.toml`, `.github/workflows/ci.yml`, handler migracji i gate'y w `index.js`, a także metody rejestru/latcha w `oauth-token-store.js`.
+
+### Uzgodnienia i korekty
+
+- Runbook uzupełniono o wymagany etap wdrożenia przygotowawczego przed freeze: `D1_ENABLED=false`, `MIGRATION_WRITE_FREEZE=false`, bindingi KV/D1/DO, migracja klasy DO `v1` i stabilny `KICK_BROADCASTER_ID`. To wdrożenie nie przełącza backendu biznesowego z KV na D1.
+- Dodano wymóg odczekania 10 minut od ostatniego linku OAuth wydanego przez poprzednią wersję albo unieważnienia i ponownego wygenerowania takich linków. Wynika to z przeniesienia jednorazowych stanów OAuth do SQLite Durable Object.
+- Doprecyzowano kolejność finalizacji zgodną z `oznaczWymaganyBackendD1()`: globalny rejestr `cutover-registry` → latch kanału `cutover-<broadcaster_id>` → pomocniczy marker KV. Awaria pomiędzy rejestrem a latch'em blokuje zwykły ruch fail-closed do czasu bezpiecznego ponowienia.
+- Potwierdzono, że handler callbacku OAuth, webhooki, rejestracja eventów i endpointy tworzenia linków respektują write-freeze. Endpoint migracji pozostaje wyjątkiem administracyjnym, ale sam wymaga aktywnego freeze.
+- Potwierdzono, że cron retencji przechodzi przez gate cutoveru i wykonuje czyszczenie tylko przy skonfigurowanym backendzie D1.
+- Konfiguracja repozytorium nadal deklaruje `D1_ENABLED=false`; bindingi `SUBS_KV`, `DB` i `OAUTH_TOKENS` oraz migracja SQLite DO `v1` są obecne. `KICK_BROADCASTER_ID` pozostaje wartością środowiskową do jawnego potwierdzenia przed wdrożeniem.
+
+### CI i zakres operacji
+
+- Commit dokumentacyjny: `ed7aead94af6a13d4bae2308b165325799eca4dd`.
+- GitHub Actions run `46133614641`: **PASS** — Node 18.17 oraz Node 24; na Node 24 przeszły także testy, syntetyczne webhooki, `npm audit` i testy Durable Objects w `workerd`.
+- Nie wykonano deployu, produkcyjnego preflightu ani importu, nie zmieniono produkcyjnego KV/D1 ani `D1_ENABLED`, nie wysłano prawdziwych webhooków i nie scalono PR.
+- Staging pozostaje niedostępny; lokalny `workerd` nie zastępuje wdrożonego testu end-to-end. To nadal zaakceptowane, jawne ryzyko operacyjne.
+
+**Ocena końcowa:** sprawdzona sekwencja przygotowanie → freeze/drain → globalny preflight → import → weryfikacja → rejestr/latch → atomowe przełączenie jest spójna z aktualnym kodem i runbookiem. To potwierdza gotowość dokumentacji i CI, nie stanowi zgody ani dowodu gotowości konkretnego środowiska produkcyjnego.
