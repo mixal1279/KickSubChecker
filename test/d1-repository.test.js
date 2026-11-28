@@ -470,6 +470,29 @@ test('import subskrypcji z KV zapisuje marker i rekord w jednej paczce', async (
   assert.equal(db.wywolania.length, 1, 'Odczyt markera musi być częścią tego samego batcha.');
 });
 
+test('import migracyjny normalizuje legacy source do wartości zgodnych z CHECK D1', async () => {
+  const aliases = [
+    ['gift', 'channel.subscription.gifts'],
+    ['new', 'channel.subscription.new'],
+    ['renewal', 'channel.subscription.renewal'],
+  ];
+
+  for (const [source, expected] of aliases) {
+    const db = utworzFakeD1({ pierwszy: { imported: 1 } });
+    const repo = utworzRepozytoriumD1(db);
+    await repo.importujSubskrypcjeMigracja({
+      broadcasterId: '12345',
+      sourceKey: 'sub:testuser',
+      kickUserId: '34567',
+      kickUsername: 'TestUser',
+      expiresAtMs: Date.now() + 60_000,
+      source,
+      leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    });
+    assert.equal(db.wywolania[0].polecenia[1].args[5], expected, `source ${source}`);
+  }
+});
+
 test('import migracyjny odrzuca klucz spoza właściwego prefiksu przed SQL', async () => {
   const db = utworzFakeD1();
   const repo = utworzRepozytoriumD1(db);
