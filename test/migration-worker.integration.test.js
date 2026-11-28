@@ -587,7 +587,7 @@ test('import wygasłego OAuth odświeża token z timeoutem i nie przechodzi dale
 
   try {
     const response = await worker.fetch(new Request(
-      'https://worker.test/api/admin/migrate-kv?dry_run=false',
+      'https://worker.test/api/admin/migrate-kv?dry_run=false&preflight_id=11111111-1111-4111-8111-111111111111',
       { method: 'POST', headers: { Authorization: `Bearer ${sekretAdmina}` } },
     ), env);
     assert.equal(response.status, 500);
@@ -632,7 +632,7 @@ test('refresh OAuth bez nowego refresh_token nie nadpisuje trwałych tokenów', 
 
   try {
     const response = await worker.fetch(new Request(
-      'https://worker.test/api/admin/migrate-kv?dry_run=false',
+      'https://worker.test/api/admin/migrate-kv?dry_run=false&preflight_id=11111111-1111-4111-8111-111111111111',
       { method: 'POST', headers: { Authorization: `Bearer ${sekretAdmina}` } },
     ), env);
     assert.equal(response.status, 500);
@@ -660,7 +660,7 @@ test('błąd OAuth nie ujawnia treści odpowiedzi ani tokenów w logach', async 
 
   try {
     const response = await worker.fetch(new Request(
-      'https://worker.test/api/admin/migrate-kv?dry_run=false',
+      'https://worker.test/api/admin/migrate-kv?dry_run=false&preflight_id=11111111-1111-4111-8111-111111111111',
       { method: 'POST', headers: { Authorization: `Bearer ${sekretAdmina}` } },
     ), env);
     assert.equal(response.status, 500);
