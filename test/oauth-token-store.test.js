@@ -8,6 +8,7 @@ function utworzMagazyn() {
   const blokady = new Map();
   const preflightSessions = new Map();
   const preflightIds = new Map();
+  const webhookiKV = new Map();
   let tokenyWlasciciela = null;
   let generacjaOAuth = null;
   let stanCutoveru = null;
@@ -20,6 +21,40 @@ function utworzMagazyn() {
       if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX')) {
         if (q.includes('OAUTH_CREDENTIALS')) tabelaTokenowUtworzona = true;
         return { toArray: () => [] };
+      }
+      if (q.startsWith("DELETE FROM KV_WEBHOOK_EVENTS WHERE EXPIRES_AT_MS <= ? AND STATUS != 'PROCESSING'")) {
+        for (const [id, row] of webhookiKV) {
+          if (row.expires_at_ms <= args[0] && row.status !== 'processing') webhookiKV.delete(id);
+        }
+        return { toArray: () => [] };
+      }
+      if (q.startsWith('SELECT EVENT_TYPE, STATUS, LEASE_EXPIRES_AT_MS, EXPIRES_AT_MS FROM KV_WEBHOOK_EVENTS')) {
+        const row = webhookiKV.get(args[0]);
+        return { toArray: () => row ? [{ ...row }] : [] };
+      }
+      if (q.startsWith("SELECT EVENT_ID FROM KV_WEBHOOK_EVENTS WHERE STATUS = 'PROCESSING'")) {
+        const row = [...webhookiKV.entries()].find(([, value]) =>
+          value.status === 'processing' && value.lease_expires_at_ms > args[0]);
+        return { toArray: () => row ? [{ event_id: row[0] }] : [] };
+      }
+      if (q.startsWith('INSERT INTO KV_WEBHOOK_EVENTS')) {
+        const [event_id, event_type, lease_token, lease_expires_at_ms, expires_at_ms] = args;
+        webhookiKV.set(event_id, { event_type, status: 'processing', lease_token, lease_expires_at_ms, expires_at_ms });
+        return { toArray: () => [] };
+      }
+      if (q.startsWith("UPDATE KV_WEBHOOK_EVENTS SET STATUS = 'PROCESSED'")) {
+        const [expires_at_ms, event_id, lease_token, now] = args;
+        const row = webhookiKV.get(event_id);
+        if (!row || row.status !== 'processing' || row.lease_token !== lease_token || row.lease_expires_at_ms <= now) return { toArray: () => [] };
+        Object.assign(row, { status: 'processed', lease_token: null, lease_expires_at_ms: null, expires_at_ms });
+        return { toArray: () => [{ event_id }] };
+      }
+      if (q.startsWith("UPDATE KV_WEBHOOK_EVENTS SET STATUS = 'FAILED'")) {
+        const [event_id, lease_token, now] = args;
+        const row = webhookiKV.get(event_id);
+        if (!row || row.status !== 'processing' || row.lease_token !== lease_token || row.lease_expires_at_ms <= now) return { toArray: () => [] };
+        Object.assign(row, { status: 'failed', lease_token: null, lease_expires_at_ms: null });
+        return { toArray: () => [{ event_id }] };
       }
       if (q.startsWith('DELETE FROM MIGRATION_PREFLIGHT_IDS WHERE SESSION_ID IN')) {
         const expired = [...preflightSessions.values()].filter((row) => row.expires_at_ms <= args[0] || row.broadcaster_id === args[1]).map((row) => row.session_id);
@@ -189,6 +224,7 @@ function utworzMagazyn() {
         const kopiaBlokad = structuredClone([...blokady.entries()]);
         const kopiaPreflightSessions = structuredClone([...preflightSessions.entries()]);
         const kopiaPreflightIds = structuredClone([...preflightIds.entries()]);
+        const kopiaWebhookiKV = structuredClone([...webhookiKV.entries()]);
         const kopiaTokenow = structuredClone(tokenyWlasciciela);
         const kopiaGeneracjiOAuth = generacjaOAuth;
         const kopiaCutoveru = structuredClone(stanCutoveru);
@@ -202,6 +238,8 @@ function utworzMagazyn() {
           for (const [klucz, wartosc] of kopiaPreflightSessions) preflightSessions.set(klucz, wartosc);
           preflightIds.clear();
           for (const [klucz, wartosc] of kopiaPreflightIds) preflightIds.set(klucz, wartosc);
+          webhookiKV.clear();
+          for (const [klucz, wartosc] of kopiaWebhookiKV) webhookiKV.set(klucz, wartosc);
           tokenyWlasciciela = kopiaTokenow;
           generacjaOAuth = kopiaGeneracjiOAuth;
           stanCutoveru = kopiaCutoveru;
@@ -386,6 +424,31 @@ test('wygasła rezerwacja może zostać przejęta po upływie lease', async () =
   } finally {
     Date.now = zegar;
   }
+});
+
+test('webhooki KV jednego kanału są serializowane, aby uniknąć równoległych zapisów', async () => {
+  const { magazyn } = utworzMagazyn();
+  const first = await magazyn.przejmijWebhookKV({
+    eventId: 'event-kv-1', eventType: 'channel.subscription.new',
+  });
+  assert.equal(first.status, 'acquired');
+
+  const concurrent = await magazyn.przejmijWebhookKV({
+    eventId: 'event-kv-2', eventType: 'channel.subscription.renewal',
+  });
+  assert.deepEqual(concurrent, { status: 'processing' });
+
+  assert.equal(await magazyn.zakonczWebhookKV({
+    eventId: 'event-kv-1', leaseToken: first.leaseToken,
+  }), true);
+
+  const retried = await magazyn.przejmijWebhookKV({
+    eventId: 'event-kv-2', eventType: 'channel.subscription.renewal',
+  });
+  assert.equal(retried.status, 'acquired');
+  assert.equal(await magazyn.oznaczWebhookKVNieudany({
+    eventId: 'event-kv-2', leaseToken: retried.leaseToken,
+  }), true);
 });
 
 test('blokada odświeżania dopuszcza tylko jednego właściciela', async () => {
