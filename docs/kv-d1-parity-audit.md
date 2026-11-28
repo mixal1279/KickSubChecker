@@ -1,5 +1,6 @@
 # Audyt zgodności KV ↔ D1 — raport fazy 2
 
+> **Archiwalny snapshot audytu (2026-11-27).** Wyniki CI i SHA poniżej opisują stan historyczny, nie aktualny HEAD PR. Aktualny stan, poprawki i CI sprawdzaj bezpośrednio w [PR #1](https://github.com/mixal1279/KickSubChecker/pull/1) oraz w [cutover runbook](cutover-runbook.md). Nie używaj historycznego SHA jako podstawy do wdrożenia lub cutoveru.\n\n
 Data: 2026-11-27  
 Audytowany HEAD repozytorium: `37c75485d706ba24f0cb72149f5c55ba69f2a5ad` (kod migratora bez zmian względem poprzedniego audytu; rozszerzono przegląd logiki cutoveru).  
 Gałąź: `feature/kicksubchecker-v2-backend`  
