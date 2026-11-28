@@ -431,6 +431,27 @@ test('starszy webhook uzupełnia brakujące Kick User ID bez cofania daty subskr
   assert.equal(poId.expires_at, nowszeWygasniecie);
 });
 
+test('KV odrzuca cały gift webhook z choć jednym niepoprawnym odbiorcą', async () => {
+  const env = utworzEnv();
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.gifts',
+    subscription: identyfikatory['channel.subscription.gifts'],
+    eventId: '01TESTEVENT0000000000000111',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      giftees: [
+        { user_id: '987654340', username: 'ValidGiftRecipient' },
+        { user_id: 'invalid-id', username: 'InvalidGiftRecipient' },
+      ],
+      expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+    },
+  }), env);
+
+  assert.equal(response.status, 400);
+  assert.equal(await response.text(), 'Invalid gifted subscription recipients');
+  assert.equal(env.zapisy.length, 0);
+});
+
 test('KV webhook odrzuca prezent zbyt duży dla budżetu operacji przed zapisami', async () => {
   const env = utworzEnv();
   const giftees = Array.from({ length: 201 }, (_, i) => ({
@@ -678,6 +699,28 @@ test('D1 zachowuje HTTP 400 dla niepoprawnego payloadu subskrypcji', async () =>
   assert.equal(response.status, 400);
   assert.equal(await response.text(), 'Invalid subscription payload');
   assert.ok(env.d1Operacje.some(x => x.typ === 'run' && x.sql.includes("SET status = 'failed'")));
+});
+
+test('D1 odrzuca cały gift webhook z choć jednym niepoprawnym odbiorcą', async () => {
+  const env = await utworzEnvD1(null, { przejecieChanges: 1 });
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.gifts',
+    subscription: identyfikatory['channel.subscription.gifts'],
+    eventId: '01D1MIXEDGIFT000000000000001',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      giftees: [
+        { user_id: '987654341', username: 'D1ValidGiftRecipient' },
+        { user_id: 'invalid-id', username: 'D1InvalidGiftRecipient' },
+      ],
+      expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+    },
+  }), env);
+
+  assert.equal(response.status, 400);
+  assert.equal(await response.text(), 'Invalid gifted subscription recipients');
+  assert.equal(env.d1Operacje.flatMap((operation) => operation.polecenia || [])
+    .filter((statement) => statement.sql.includes('INSERT INTO subscriptions')).length, 0);
 });
 
 test('D1 odrzuca gift ponad limit HTTP 413 bez zapisu subskrypcji', async () => {
