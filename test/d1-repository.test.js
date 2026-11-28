@@ -337,7 +337,7 @@ test('odrzuca zapytanie o subskrypcję bez nicku i ID', async () => {
 });
 
 
-test('starszy event nie nadpisuje metadanych nowszej subskrypcji', async () => {
+test('zdarzenie z równym terminem wygaśnięcia nie nadpisuje metadanych subskrypcji', async () => {
   const db = utworzFakeD1();
   const repo = utworzRepozytoriumD1(db);
   await repo.zapiszSubskrypcje({
@@ -353,7 +353,7 @@ test('starszy event nie nadpisuje metadanych nowszej subskrypcji', async () => {
   assert.match(batch.polecenia[0].sql, /UPDATE subscriptions SET kick_user_id/);
   assert.match(batch.polecenia[0].sql, /FROM account_links/);
   assert.match(batch.polecenia[0].sql, /COUNT\(DISTINCT kick_user_id\)/);
-  assert.match(sql, /WHEN excluded\.expires_at_ms >= subscriptions\.expires_at_ms/);
+  assert.match(sql, /WHEN excluded\.expires_at_ms > subscriptions\.expires_at_ms/);
   assert.match(sql, /ELSE subscriptions\.source/);
   assert.match(sql, /ELSE subscriptions\.kick_username/);
 });
@@ -666,7 +666,7 @@ test('webhook nie cofa nicku ani źródła po starszym evencie', async () => {
   assert.match(batch.polecenia[1].sql, /status = 'processing'/);
   assert.match(batch.polecenia[1].sql, /lease_token = \?/);
   const sql = batch.polecenia[2].sql;
-  assert.match(sql, /WHEN excluded\.expires_at_ms >= subscriptions\.expires_at_ms/);
+  assert.match(sql, /WHEN excluded\.expires_at_ms > subscriptions\.expires_at_ms/);
   assert.match(sql, /THEN excluded\.kick_username ELSE subscriptions\.kick_username/);
   assert.match(sql, /THEN excluded\.source ELSE subscriptions\.source/);
 });
