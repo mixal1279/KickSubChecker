@@ -579,6 +579,28 @@ test('D1 przetwarza webhook renewal i zachowuje źródło odnowienia', async () 
   assert.equal(inserts[0].args[4], Date.parse(expiresAt));
 });
 
+test('D1 nie aktualizuje metadanych subskrypcji przy identycznym expires_at', async () => {
+  const env = await utworzEnvD1(null, { przejecieChanges: 1 });
+  const expiresAt = new Date(Date.now() + 30 * 86400_000).toISOString();
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.renewal',
+    subscription: identyfikatory['channel.subscription.renewal'],
+    eventId: '01D1EQUALEXPIRY00000000000001',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      subscriber: { user_id: '987654399', username: 'D1EqualExpiry' },
+      expires_at: expiresAt,
+    },
+  }), env);
+
+  assert.equal(response.status, 200);
+  const insert = env.d1Operacje.flatMap((operation) => operation.polecenia || [])
+    .find((statement) => statement.sql.includes('INSERT INTO subscriptions'));
+  assert.ok(insert);
+  assert.match(insert.sql, /WHEN excluded\\.expires_at_ms > subscriptions\\.expires_at_ms/);
+  assert.doesNotMatch(insert.sql, /WHEN excluded\\.expires_at_ms >= subscriptions\\.expires_at_ms/);
+});
+
 test('D1 przetwarza webhook gifts i zapisuje każdego odbiorcę', async () => {
   const env = await utworzEnvD1(null, { przejecieChanges: 1 });
   const expiresAt = new Date(Date.now() + 30 * 86400_000).toISOString();
