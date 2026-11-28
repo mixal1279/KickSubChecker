@@ -53,6 +53,12 @@ function utworzEnv() {
               webhooki.set(eventId, { eventType, status: 'processing', leaseToken });
               return { status: 'acquired', leaseToken };
             },
+            async odnówWebhookKV({ eventId, leaseToken }) {
+              const obecny = webhooki.get(eventId);
+              if (!obecny || obecny.status !== 'processing' || obecny.leaseToken !== leaseToken) return false;
+              obecny.leaseExpiresAt = Date.now() + 300_000;
+              return true;
+            },
             async zakonczWebhookKV({ eventId, leaseToken }) {
               const obecny = webhooki.get(eventId);
               if (!obecny || obecny.status !== 'processing' || obecny.leaseToken !== leaseToken) return false;
@@ -146,6 +152,29 @@ async function utworzZadanie(env, {
     body,
   });
 }
+
+test('odnawia lease KV przed zapisem subskrypcji', async () => {
+  const env = utworzEnv();
+  let renewals = 0;
+  const coordinator = env.OAUTH_TOKENS.getByName(`webhook-${broadcasterId}`);
+  const originalGetByName = env.OAUTH_TOKENS.getByName;
+  env.OAUTH_TOKENS.getByName = (name) => {
+    const result = originalGetByName(name);
+    if (name !== `webhook-${broadcasterId}`) return result;
+    const originalRenew = result.odnówWebhookKV;
+    result.odnówWebhookKV = async (args) => {
+      renewals += 1;
+      return originalRenew(args);
+    };
+    return result;
+  };
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventId: '01TESTLEASEHEARTBEAT000000001',
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal(renewals, 1);
+  assert.ok(env.zapisy.some((entry) => entry.klucz === 'sub:testsubscriber'));
+});
 
 test('przetwarza poprawnie podpisany event dla zarejestrowanej subskrypcji kanału', async () => {
   const env = utworzEnv();
