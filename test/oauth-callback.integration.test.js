@@ -232,6 +232,23 @@ test('freeze blokuje /authorize i /callback bez zużywania tokenów OAuth', asyn
   assert.deepEqual(env.zdarzenia, zdarzeniaPrzed);
 });
 
+test('legacy OAuth odrzuca start bez stabilnego broadcaster ID', async () => {
+  const env = utworzEnv();
+  env.KICK_BROADCASTER_ID = '';
+  const response = await worker.fetch(request('/ljay-live'), env);
+  assert.equal(response.status, 503);
+  assert.equal(env.zdarzenia.length, 0);
+});
+
+test('legacy OAuth zapisuje stabilny broadcaster ID w stanie callbacka', async () => {
+  const env = utworzEnv();
+  const response = await worker.fetch(request('/ljay-live'), env);
+  assert.equal(response.status, 302);
+  const state = new URL(response.headers.get('Location')).searchParams.get('state');
+  const pending = env.wpisy.get(state);
+  assert.equal(pending.dane.expected_broadcaster_id, '123456789');
+});
+
 test('/ljay-live i /ljay-live/start działają bez freeze i nie żądają channel:read', async () => {
   for (const path of ['/ljay-live', '/ljay-live/start']) {
     const env = utworzEnv();
@@ -320,6 +337,22 @@ test('callback odrzuca ponowne wykorzystanie zużytego state', async () => {
     assert.equal(first.status, 200);
     assert.equal(second.status, 400);
   });
+});
+
+test('callback odrzuca niezgodny broadcaster ID zapisany w stanie OAuth', async () => {
+  const env = utworzEnv();
+  await dodajState(env, { owner: true });
+  const magazyn = env.OAUTH_TOKENS.getByName('token-S');
+  const dane = magazyn.wpisy.get(state).dane;
+  dane.expected_broadcaster_id = '999999999';
+  await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
+    ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
+    : odpowiedzKick({ data: [{ user_id: '123456789', username: 'ljaylive' }] }), async () => {
+    const response = await worker.fetch(request(`/callback?code=${code}&state=${state}`), env);
+    assert.equal(response.status, 403);
+  });
+  assert.equal(env.pobierzTokeny(), null);
+  assert.equal(env.zdarzenia.some((x) => x.key === 'config:broadcaster_id'), false);
 });
 
 test('callback odrzuca niezgodność oczekiwanej tożsamości i nie zapisuje tokenów ani konfiguracji', async () => {
