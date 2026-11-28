@@ -86,6 +86,18 @@ Każdy błąd, skip, duplikat, truncation, niekompletna strona lub konflikt sesj
 
 Poniższe kroki są instrukcją na przyszłość. **Nie zostały wykonane.** Samo „przejdźmy” do przygotowania dokumentacji nie jest zgodą na produkcyjny cutover.
 
+### Etap przygotowawczy — przed freeze
+
+Zgodnie z `docs/backend-v2-migration.md`, przed rozpoczęciem okna freeze należy najpierw wdrożyć wersję przygotowawczą Workera z `D1_ENABLED=false` i `MIGRATION_WRITE_FREEZE=false`, bindingami `SUBS_KV`, `DB` i `OAUTH_TOKENS`, migracją klasy SQLite DO `v1` oraz stabilnym `KICK_BROADCASTER_ID`. To wdrożenie **nie przełącza danych** na D1: zwykły ruch biznesowy nadal korzysta z KV. Musi jednak dostarczyć nowy kod OAuth state, preflightu i gate'ów DO przed rozpoczęciem właściwego cutoveru.
+
+Po wdrożeniu przygotowawczym:
+- potwierdzić, że wszystkie instancje obsługujące ruch korzystają z tej wersji i że poprzednia wersja nie obsługuje już żądań;
+- sprawdzić health endpointy, logi oraz bindingi; nie wykonywać jeszcze migracji ani nie zmieniać `D1_ENABLED`;
+- odczekać co najmniej **10 minut od utworzenia ostatniego linku OAuth przez poprzednią wersję** albo unieważnić te linki i wygenerować je ponownie. Jest to wymagane, ponieważ stany OAuth nowej wersji są przechowywane w Durable Object, a stany wydane przez poprzednią wersję mogą nadal znajdować się w KV.
+
+Dopiero po zakończeniu etapu przygotowawczego można rozpocząć freeze. Jeżeli nie da się potwierdzić wycofania poprzednich instancji lub upływu/unieważnienia starych linków OAuth, obowiązuje **NO-GO**.
+
+
 1. Zaplanować okno serwisowe i poinformować użytkowników o krótkiej niedostępności operacji zapisu.
 2. Włączyć `MIGRATION_WRITE_FREEZE=true` i wdrożyć konfigurację freeze. Freeze blokuje webhooki, callbacki OAuth, tworzenie nowych linków i rejestrację eventów kodem 503; odczyty mogą pozostać dostępne.
 3. Wyłączyć gradual deployments dla Workera na czas cutoveru. Potwierdzić w panelu Cloudflare, że wszystkie obsługujące ruch instancje korzystają z wersji zawierającej gate SQLite DO (globalny registry i latch kanału), a poprzednia wersja nie obsługuje już żądań. Samo odczekanie określonego czasu nie dowodzi opróżnienia starych instancji.
@@ -97,7 +109,7 @@ Poniższe kroki są instrukcją na przyszłość. **Nie zostały wykonane.** Sam
 9. Globalny preflight wykrywa duplikaty Discord/Kick ID między wszystkimi stronami i zachowuje globalne liczniki oraz błędy w SQLite Durable Object. Nie rozpoczynać importu, jeśli `cutover_ready` nie jest równe `true`. Import niezależnie egzekwuje UNIQUE w D1 i blokuje finalizację przy konflikcie.
 10. Dopiero po zielonym CI dla dokładnego kodowego SHA, potwierdzeniu `cutover_ready=true`, świadomym zaakceptowaniu ryzyka braku stagingu i osobnej zgodzie użytkownika można uruchamiać `POST /api/admin/migrate-kv?dry_run=false` z `ADMIN_API_SECRET`. Jedno żądanie przetwarza ograniczoną porcję (maksymalnie 16 kluczy KV). Powtarzać wywołanie bez cursorów dry-run, aż odpowiedź zwróci `complete=true` i wszystkie liczniki pominięć/konfliktów będą równe zero.
 11. Zachować pełne odpowiedzi, checkpointy, liczniki, konflikty i błędy. Nie resetować `migration_runs` ani `migration_items` ręcznie.
-12. Po ukończeniu importu migrator powinien weryfikować liczbę trwałych markerów i dane docelowe, a następnie zapisać nieodwracalny latch D1 w SQLite Durable Object oraz globalny rejestr instalacji. Dopiero potem zapisuje pomocniczy marker KV.
+12. Po ukończeniu importu migrator weryfikuje liczbę trwałych markerów i dane docelowe. Następnie zapisuje **najpierw globalny rejestr instalacji** (`cutover-registry`), **potem latch kanału** (`cutover-<broadcaster_id>`) w SQLite Durable Object, a na końcu pomocniczy marker KV. To dokładna kolejność wymagana przez `oznaczWymaganyBackendD1()`; jeśli zapis rejestru powiedzie się, ale latch kanału nie, zwykły ruch pozostaje zablokowany fail-closed do czasu bezpiecznego ponowienia finalizacji.
 13. Jeśli import nie dojdzie do końca lub wykryje jakiekolwiek niezaakceptowane pominięcie/konflikt, utrzymać freeze. Nie wznawiać zapisów KV i nie ustawiać `D1_ENABLED=false` jako „rollbacku”. Najpierw ustalić dokładny stan checkpointów, lease, markerów i latchy.
 14. Po potwierdzeniu kompletności wykonać jedno kontrolowane przełączenie: `D1_ENABLED=true` oraz `MIGRATION_WRITE_FREEZE=false`. Nie zdejmować freeze wcześniej i nie rozdzielać tych zmian na niekontrolowane etapy.
 15. Po przełączeniu Worker wymaga zgodnego latcha/rejestru DO. Brak bindingu, niezgodny kanał lub niekompletny stan blokuje ruch fail-closed — nie wolno obchodzić tej ochrony.
