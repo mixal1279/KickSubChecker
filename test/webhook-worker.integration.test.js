@@ -597,8 +597,8 @@ test('D1 nie aktualizuje metadanych subskrypcji przy identycznym expires_at', as
   const insert = env.d1Operacje.flatMap((operation) => operation.polecenia || [])
     .find((statement) => statement.sql.includes('INSERT INTO subscriptions'));
   assert.ok(insert);
-  assert.match(insert.sql, /WHEN excluded\\.expires_at_ms > subscriptions\\.expires_at_ms/);
-  assert.doesNotMatch(insert.sql, /WHEN excluded\\.expires_at_ms >= subscriptions\\.expires_at_ms/);
+  assert.match(insert.sql, /WHEN excluded\.expires_at_ms > subscriptions\.expires_at_ms/);
+  assert.doesNotMatch(insert.sql, /WHEN excluded\.expires_at_ms >= subscriptions\.expires_at_ms/);
 });
 
 test('D1 przetwarza webhook gifts i zapisuje każdego odbiorcę', async () => {
