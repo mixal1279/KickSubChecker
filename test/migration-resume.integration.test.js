@@ -199,9 +199,27 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
   let blokadaOdswiezania = false;
   let stanCutoveru = null;
   let stanGlobalnyCutoveru = null;
+  const preflightId = '22222222-2222-4222-8222-222222222222';
+  const magazynPreflightu = {
+    async pobierzPreflightMigracji({ broadcasterId, sessionId }) {
+      if (broadcasterId !== kanal || sessionId !== preflightId) return null;
+      const linki = [...wpisy.keys()].filter(key => key.startsWith('link:discord:')).length;
+      const subskrypcje = [...wpisy.keys()].filter(key => key.startsWith('sub:')).length;
+      return {
+        session_id: preflightId, broadcaster_id: kanal,
+        complete: true, links_complete: true, subscriptions_complete: true,
+        counts: {
+          links_seen: linki, links_valid: linki, links_skipped: 0, links_duplicates: 0,
+          subscriptions_seen: subskrypcje, subscriptions_valid: subskrypcje,
+          subscriptions_skipped: 0, errors: [], errors_truncated: false,
+        },
+      };
+    },
+  };
   const env = {
     OAUTH_TOKENS: {
       getByName(nazwa) {
+        if (nazwa.startsWith('migration-preflight-')) return magazynPreflightu;
         if (nazwa === 'cutover-registry') {
           return {
             async pobierzGlobalnyStanCutoveru() {
@@ -343,7 +361,7 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
 }
 
 function requestMigracji() {
-  return new Request('https://worker.test/api/admin/migrate-kv?dry_run=false', {
+  return new Request('https://worker.test/api/admin/migrate-kv?dry_run=false&preflight_id=22222222-2222-4222-8222-222222222222', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + sekretAdmina },
   });
