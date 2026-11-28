@@ -489,7 +489,7 @@ test('import migracyjny normalizuje legacy source do wartości zgodnych z CHECK 
       source,
       leaseToken: 'abcdefghijklmnopqrstuvwx123456',
     });
-    assert.equal(db.wywolania[0].polecenia[1].args[5], expected, `source ${source}`);
+    assert.equal(db.wywolania[0].polecenia[1].args[7], expected, `source ${source}`);
   }
 });
 
