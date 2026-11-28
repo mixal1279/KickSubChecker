@@ -1058,9 +1058,6 @@ async function handleApi(request, env) {
     if (preflightId !== null && !/^[0-9a-f-]{36}$/i.test(preflightId)) {
       return json({ error: 'invalid_preflight_id' }, 400);
     }
-    if (!dryRun && preflightId === null) {
-      return json({ error: 'preflight_required' }, 409);
-    }
     const legacyPagination = ['links_cursor', 'subscriptions_cursor', 'links_done', 'subscriptions_done'];
     if (!dryRun && legacyPagination.some((parametr) => url.searchParams.has(parametr))) {
       return json({ error: 'pagination_only_available_for_dry_run' }, 400);
@@ -1087,6 +1084,9 @@ async function handleApi(request, env) {
     const repo = repozytorium(env, true);
     if (!repo) return json({ error: 'd1_not_configured' }, 503);
     if (!zapisyZamrozone(env)) return json({ error: 'migration_write_freeze_required' }, 409);
+    if (!dryRun && preflightId === null) {
+      return json({ error: 'preflight_required' }, 409);
+    }
     if (!env.SUBS_KV || typeof env.SUBS_KV.get !== 'function' || typeof env.SUBS_KV.list !== 'function') {
       return json({ error: 'kv_not_configured' }, 503);
     }
