@@ -160,9 +160,11 @@ function utworzKvFixture(broadcasterId, teraz) {
   };
 }
 
-function requestMigracji(dryRun) {
+function requestMigracji(dryRun, preflightId = null) {
+  const query = new URLSearchParams({ dry_run: dryRun ? 'true' : 'false' });
+  if (preflightId) query.set('preflight_id', preflightId);
   return new Request(
-    `https://worker.test/api/admin/migrate-kv?dry_run=${dryRun ? 'true' : 'false'}`,
+    `https://worker.test/api/admin/migrate-kv?${query}`,
     {
       method: 'POST',
       headers: { Authorization: 'Bearer test-admin-secret' },
@@ -296,7 +298,7 @@ test('pełny handler migracji używa KV fixture i rzeczywistej testowej D1', { s
     },
     ADMIN_API_SECRET: 'test-admin-secret',
     BOT_API_SECRET: 'test-bot-secret',
-    D1_ENABLED: 'true',
+    D1_ENABLED: 'false',
     MIGRATION_WRITE_FREEZE: 'true',
     KICK_BROADCASTER_ID: broadcasterId,
     SUBS_KV: kv,
@@ -317,6 +319,9 @@ test('pełny handler migracji używa KV fixture i rzeczywistej testowej D1', { s
     const dryRun = await worker.fetch(requestMigracji(true), env);
     assert.equal(dryRun.status, 200);
     const raportDryRun = await dryRun.json();
+    assert.equal(raportDryRun.cutover_ready, true);
+    assert.equal(typeof raportDryRun.preflight_id, 'string');
+    const preflightId = raportDryRun.preflight_id;
     assert.equal(raportDryRun.links_valid, 2);
     assert.equal(raportDryRun.subscriptions_valid, 2);
     assert.equal(raportDryRun.has_more, false);
@@ -329,7 +334,7 @@ test('pełny handler migracji używa KV fixture i rzeczywistej testowej D1', { s
       discord_id: linkDiscordId, kick_user_id: 'invalid-kick-id', username: 'subuser0',
     });
 
-    const pierwszaStrona = await worker.fetch(requestMigracji(false), env);
+    const pierwszaStrona = await worker.fetch(requestMigracji(false, preflightId), env);
     assert.equal(pierwszaStrona.status, 200);
     const raportLinkow = await pierwszaStrona.json();
     assert.equal(raportLinkow.phase, 'subscriptions');
