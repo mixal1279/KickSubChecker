@@ -207,6 +207,7 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
       const subskrypcje = [...wpisy.keys()].filter(key => key.startsWith('sub:')).length;
       return {
         session_id: preflightId, broadcaster_id: kanal,
+        expires_at_ms: Date.now() + 86_400_000,
         complete: true, links_complete: true, subscriptions_complete: true,
         counts: {
           links_seen: linki, links_valid: linki, links_skipped: 0, links_duplicates: 0,
