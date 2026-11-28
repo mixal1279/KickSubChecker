@@ -9,6 +9,16 @@ const SOURCE_TYPES = new Set([
   'renewal',
   'admin',
 ]);
+const SOURCE_ALIASES = new Map([
+  ['gift', 'channel.subscription.gifts'],
+  ['new', 'channel.subscription.new'],
+  ['renewal', 'channel.subscription.renewal'],
+]);
+
+function normalizujSource(source) {
+  if (!SOURCE_TYPES.has(source)) throw new TypeError('Nieobsługiwane źródło subskrypcji.');
+  return SOURCE_ALIASES.get(source) || source;
+}
 
 function wymagajD1(db) {
   if (!db || typeof db.prepare !== 'function' || typeof db.batch !== 'function') {
@@ -180,7 +190,7 @@ export function utworzRepozytoriumD1(db) {
       const kickId = kickUserId == null ? null : wymagajId(kickUserId, 'ID użytkownika Kick');
       const expiry = Number(expiresAtMs);
       if (!Number.isSafeInteger(expiry) || expiry <= 0) throw new TypeError('Nieprawidłowa data wygaśnięcia subskrypcji.');
-      if (!SOURCE_TYPES.has(source)) throw new TypeError('Nieobsługiwane źródło subskrypcji.');
+      const znormalizowaneZrodlo = normalizujSource(source);
       const klucz = kickId ? `id:${kickId}` : `name:${nick.toLowerCase()}`;
       const polecenia = [];
       if (kickId) {
@@ -222,7 +232,7 @@ export function utworzRepozytoriumD1(db) {
             WHEN excluded.expires_at_ms > subscriptions.expires_at_ms
             THEN excluded.updated_at_ms ELSE subscriptions.updated_at_ms
           END
-      `).bind(kanal, klucz, kickId, nick, expiry, source, Date.now()));
+      `).bind(kanal, klucz, kickId, nick, expiry, znormalizowaneZrodlo, Date.now()));
       const wyniki = await db.batch(polecenia);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Zapis subskrypcji (operacja ${i + 1})`));
     },
@@ -500,7 +510,7 @@ export function utworzRepozytoriumD1(db) {
       const kickId = kickUserId == null ? null : wymagajId(kickUserId, 'ID użytkownika Kick');
       const expiry = Number(expiresAtMs);
       if (!Number.isSafeInteger(expiry) || expiry <= 0) throw new TypeError('Nieprawidłowa data wygaśnięcia subskrypcji.');
-      if (!SOURCE_TYPES.has(source)) throw new TypeError('Nieobsługiwane źródło subskrypcji.');
+      const znormalizowaneZrodlo = normalizujSource(source);
       if (typeof sourceKey !== 'string' || !sourceKey.startsWith('sub:') || sourceKey.length > 256) throw new TypeError('Nieprawidłowy klucz źródłowy subskrypcji.');
       if (typeof leaseToken !== 'string' || !/^[A-Za-z0-9_-]{20,200}$/.test(leaseToken)) throw new TypeError('Nieprawidłowy token blokady migracji.');
       const teraz = Date.now();
