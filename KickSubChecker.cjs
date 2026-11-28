@@ -9,6 +9,7 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
+const { resolveSubscriptionStatus, decideRoleAction } = require('./role-sync.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
 const SYNC_INTERVAL_MS = 10 * 60 * 1000;
@@ -121,12 +122,11 @@ async function syncRoles(logFn = console.log) {
         const hasRole = member.roles.cache.has(role.id);
         // Brak rekordu lub niepoprawne dane oznaczają status nieznany, a nie brak subskrypcji.
         // Dla starszej wersji Workera false nie wystarcza do odebrania roli.
-        const status = data.status === 'active' || data.status === 'inactive'
-          ? data.status
-          : (data.subscribed === true ? 'active' : 'unknown');
-        if (status === 'active' && !hasRole) {
+        const status = resolveSubscriptionStatus(data);
+        const action = decideRoleAction(status, hasRole);
+        if (action === 'add') {
           await member.roles.add(role, 'Aktywna subskrypcja Kick'); stats.added++;
-        } else if (status === 'inactive' && hasRole) {
+        } else if (action === 'remove') {
           await member.roles.remove(role, 'Potwierdzony brak aktywnej subskrypcji Kick'); stats.removed++;
         } else if (status === 'unknown') {
           logFn(`Pominięto zmianę roli dla ${username}: brak wiarygodnych danych o subskrypcji.`);
