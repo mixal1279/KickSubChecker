@@ -1055,8 +1055,11 @@ async function handleApi(request, env) {
     }
     const dryRun = parametryDryRun[0] !== 'false';
     const preflightId = url.searchParams.get('preflight_id');
-    if (preflightId !== null && (!/^[0-9a-f-]{36}$/i.test(preflightId) || !dryRun)) {
+    if (preflightId !== null && !/^[0-9a-f-]{36}$/i.test(preflightId)) {
       return json({ error: 'invalid_preflight_id' }, 400);
+    }
+    if (!dryRun && preflightId === null) {
+      return json({ error: 'preflight_required' }, 409);
     }
     const legacyPagination = ['links_cursor', 'subscriptions_cursor', 'links_done', 'subscriptions_done'];
     if (!dryRun && legacyPagination.some((parametr) => url.searchParams.has(parametr))) {
@@ -1105,6 +1108,32 @@ async function handleApi(request, env) {
     ) return json({ error: 'broadcaster_mismatch' }, 409);
 
     if (!dryRun) {
+      if (env.D1_ENABLED !== 'false') {
+        return json({ error: 'migration_requires_kv_backend' }, 409);
+      }
+      const magazynPreflightu = magazynPreflightMigracji(env, owner.user_id);
+      const preflight = await magazynPreflightu.pobierzPreflightMigracji({
+        broadcasterId: owner.user_id, sessionId: preflightId,
+      });
+      if (!preflight) return json({ error: 'preflight_not_found_or_expired' }, 410);
+      const counts = preflight.counts;
+      const preflightReady = preflight.complete === true
+        && preflight.links_complete === true
+        && preflight.subscriptions_complete === true
+        && counts && typeof counts === 'object' && !Array.isArray(counts)
+        && Number.isSafeInteger(counts.links_skipped) && counts.links_skipped === 0
+        && Number.isSafeInteger(counts.links_duplicates) && counts.links_duplicates === 0
+        && Number.isSafeInteger(counts.subscriptions_skipped) && counts.subscriptions_skipped === 0
+        && Array.isArray(counts.errors) && counts.errors.length === 0
+        && counts.errors_truncated === false;
+      if (!preflightReady) {
+        return json({
+          error: 'preflight_not_ready',
+          preflight_id: preflightId,
+          complete: preflight.complete === true,
+          cutover_ready: false,
+        }, 409);
+      }
       const leaseToken = randomString(32);
       const teraz = Date.now();
       const przejeto = await repo.zapewnijKanalIPrzejmijMigracje({
