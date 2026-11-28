@@ -156,7 +156,6 @@ async function utworzZadanie(env, {
 test('odnawia lease KV przed zapisem subskrypcji', async () => {
   const env = utworzEnv();
   let renewals = 0;
-  const coordinator = env.OAUTH_TOKENS.getByName(`webhook-${broadcasterId}`);
   const originalGetByName = env.OAUTH_TOKENS.getByName;
   env.OAUTH_TOKENS.getByName = (name) => {
     const result = originalGetByName(name);
@@ -174,6 +173,23 @@ test('odnawia lease KV przed zapisem subskrypcji', async () => {
   assert.equal(response.status, 200);
   assert.equal(renewals, 1);
   assert.ok(env.zapisy.some((entry) => entry.klucz === 'sub:testsubscriber'));
+});
+
+test('nie zapisuje subskrypcji po utracie lease KV', async () => {
+  const env = utworzEnv();
+  const originalGetByName = env.OAUTH_TOKENS.getByName;
+  env.OAUTH_TOKENS.getByName = (name) => {
+    const result = originalGetByName(name);
+    if (name === `webhook-${broadcasterId}`) {
+      result.odnówWebhookKV = async () => false;
+    }
+    return result;
+  };
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventId: '01TESTLEASELOST000000000000001',
+  }), env);
+  assert.equal(response.status, 500);
+  assert.equal(env.zapisy.length, 0);
 });
 
 test('przetwarza poprawnie podpisany event dla zarejestrowanej subskrypcji kanału', async () => {
