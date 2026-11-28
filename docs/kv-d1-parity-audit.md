@@ -215,3 +215,33 @@ CI run [46078748258](https://github.com/mixal1279/KickSubChecker/actions/runs/46
 **Aktualny kod i CI: PASS. Nie wykryto nowego blokera implementacyjnego w sprawdzonych ścieżkach migracji, preflightu, webhooków i latcha. Produkcyjny cutover: NO-GO bez osobnej, jawnej zgody oraz wykonania procedury z `docs/cutover-runbook.md`.**
 
 Ten audyt jest przeglądem kodu i wyników CI dla wskazanego SHA. Nie stanowi testu stagingowego, testu produkcyjnego ani potwierdzenia, że migracje SQL zostały zastosowane na docelowej bazie.
+
+## Uzupełnienie — synchronizacja ról Discord i subskrypcje historyczne
+
+**Audytowany kod bota:** `KickSubChecker.cjs`  
+**Moduł polityki ról:** `role-sync.cjs`  
+**Testy regresyjne:** `test/role-sync.test.cjs`
+
+### Zachowanie synchronizacji
+
+- Bot pobiera zweryfikowane powiązania z `GET /api/links`; Worker D1 stronicuje je po `discord_user_id` (keyset, 1000 rekordów na stronę), a bot sprawdza powiązane konta.
+- Sprawdzenie subskrypcji przekazuje Kick User ID i nick. D1 używa ID jako identyfikatora nadrzędnego i nie przechodzi na nick, gdy rekord po ID nie istnieje.
+- Jawny `active` może nadać rolę; jawny `inactive` może ją odebrać. `unknown`, błędny payload i starsza odpowiedź z samym `subscribed=false` nie powodują zmiany roli.
+- Bot nie odbiera ról osobom bez zweryfikowanego powiązania OAuth. Nieobecność użytkownika na serwerze jest pomijana.
+- Konfiguracja roli pozostaje w lokalnym `config.json`; tabela `guild_configs` nie jest jeszcze źródłem konfiguracji bota. To świadomie ograniczona instalacja: jeden kanał Kick, jeden serwer Discord i jedna rola.
+
+### Subskrypcje historyczne
+
+- Migrator przenosi wyłącznie rekordy, które faktycznie istnieją w KV. Nie odtwarza subskrypcji sprzed uruchomienia webhooków, jeśli KV nie zawierało ich zapisu.
+- Historyczny rekord bez Kick User ID może otrzymać ID przy imporcie, gdy istnieje jednoznaczne zweryfikowane powiązanie konta. Test pełnego handlera migracji na D1 sprawdza taki przypadek.
+- Po późniejszym połączeniu konta przez OAuth Worker wywołuje `uzupelnijIdSubskrypcjiPoNicku`; aktualizacja jest dozwolona tylko dla historycznych rekordów bez ID, gdy nazwa jest powiązana z dokładnie jednym Kick User ID.
+- Gdy brak historycznego rekordu lub dopasowanie nicku jest niejednoznaczne, status pozostaje `unknown`. Bot nie przyznaje wtedy roli i nie odbiera już posiadanej roli.
+
+### Testy i ograniczenia
+
+- Dodano `role-sync.cjs` jako wspólną, czystą funkcję decyzji o roli i podłączono ją do bota bez zmiany dotychczasowej polityki.
+- Dodano 5 testów: jawne active, jawne inactive, unknown/subscribed=false, błędne payloady i zgodność ze starszą odpowiedzią `subscribed=true`.
+- Testy obejmują politykę decyzji, nie pełną integrację z Discord API. Nie wykonywano logowania bota ani operacji na prawdziwym serwerze Discord.
+- Brak danych historycznych w KV pozostaje ograniczeniem źródła danych, a nie błędem migracji D1.
+
+**Werdykt:** polityka nadawania i odbierania ról jest zachowawcza i zgodna z modelem `active/inactive/unknown`. Nie wykryto błędu blokującego przejście API bota z KV na D1 w sprawdzonym zakresie. Nadal nie wolno traktować braku rekordu jako potwierdzenia braku subskrypcji.
