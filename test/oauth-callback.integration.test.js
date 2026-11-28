@@ -342,8 +342,7 @@ test('callback odrzuca ponowne wykorzystanie zużytego state', async () => {
 test('callback odrzuca niezgodny broadcaster ID zapisany w stanie OAuth', async () => {
   const env = utworzEnv();
   await dodajState(env, { owner: true });
-  const magazyn = env.OAUTH_TOKENS.getByName('token-S');
-  const dane = magazyn.wpisy.get(state).dane;
+  const dane = env.wpisy.get(state).dane;
   dane.expected_broadcaster_id = '999999999';
   await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
     ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
