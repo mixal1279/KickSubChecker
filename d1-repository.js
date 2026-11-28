@@ -550,7 +550,7 @@ export function utworzRepozytoriumD1(db) {
             expires_at_ms = MAX(subscriptions.expires_at_ms, excluded.expires_at_ms),
             source = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN excluded.source ELSE subscriptions.source END,
             updated_at_ms = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN excluded.updated_at_ms ELSE subscriptions.updated_at_ms END
-        `).bind(kanal, klucz, kickId, kanal, nick, nick, expiry, source, teraz, kanal, sourceKey, kanal, leaseToken),
+        `).bind(kanal, klucz, kickId, kanal, nick, nick, expiry, znormalizowaneZrodlo, teraz, kanal, sourceKey, kanal, leaseToken),
         db.prepare(`
           SELECT CASE WHEN EXISTS (
             SELECT 1 FROM migration_runs
