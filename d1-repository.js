@@ -210,16 +210,16 @@ export function utworzRepozytoriumD1(db) {
             ELSE subscriptions.kick_user_id
           END,
           kick_username = CASE
-            WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms
+            WHEN excluded.expires_at_ms > subscriptions.expires_at_ms
             THEN excluded.kick_username ELSE subscriptions.kick_username
           END,
           expires_at_ms = MAX(subscriptions.expires_at_ms, excluded.expires_at_ms),
           source = CASE
-            WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms
+            WHEN excluded.expires_at_ms > subscriptions.expires_at_ms
             THEN excluded.source ELSE subscriptions.source
           END,
           updated_at_ms = CASE
-            WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms
+            WHEN excluded.expires_at_ms > subscriptions.expires_at_ms
             THEN excluded.updated_at_ms ELSE subscriptions.updated_at_ms
           END
       `).bind(kanal, klucz, kickId, nick, expiry, source, Date.now()));
@@ -370,21 +370,21 @@ export function utworzRepozytoriumD1(db) {
             )
             ON CONFLICT(broadcaster_id, subscriber_key) DO UPDATE SET
               kick_user_id = CASE
-                WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms
+                WHEN excluded.expires_at_ms > subscriptions.expires_at_ms
                 THEN COALESCE(excluded.kick_user_id, subscriptions.kick_user_id)
                 ELSE subscriptions.kick_user_id
               END,
               kick_username = CASE
-                WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms
+                WHEN excluded.expires_at_ms > subscriptions.expires_at_ms
                 THEN excluded.kick_username ELSE subscriptions.kick_username
               END,
               expires_at_ms = MAX(subscriptions.expires_at_ms, excluded.expires_at_ms),
               source = CASE
-                WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms
+                WHEN excluded.expires_at_ms > subscriptions.expires_at_ms
                 THEN excluded.source ELSE subscriptions.source
               END,
               updated_at_ms = CASE
-                WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms
+                WHEN excluded.expires_at_ms > subscriptions.expires_at_ms
                 THEN excluded.updated_at_ms ELSE subscriptions.updated_at_ms
               END
           `).bind(kanal, klucz, kickId, nick, expiry, sub.source, teraz, kanal, eventId, leaseToken));
@@ -535,11 +535,11 @@ export function utworzRepozytoriumD1(db) {
               AND lease_expires_at_ms > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
           )
           ON CONFLICT(broadcaster_id, subscriber_key) DO UPDATE SET
-            kick_user_id = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN COALESCE(excluded.kick_user_id, subscriptions.kick_user_id) ELSE subscriptions.kick_user_id END,
-            kick_username = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN excluded.kick_username ELSE subscriptions.kick_username END,
+            kick_user_id = CASE WHEN excluded.expires_at_ms > subscriptions.expires_at_ms THEN COALESCE(excluded.kick_user_id, subscriptions.kick_user_id) ELSE subscriptions.kick_user_id END,
+            kick_username = CASE WHEN excluded.expires_at_ms > subscriptions.expires_at_ms THEN excluded.kick_username ELSE subscriptions.kick_username END,
             expires_at_ms = MAX(subscriptions.expires_at_ms, excluded.expires_at_ms),
-            source = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN excluded.source ELSE subscriptions.source END,
-            updated_at_ms = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN excluded.updated_at_ms ELSE subscriptions.updated_at_ms END
+            source = CASE WHEN excluded.expires_at_ms > subscriptions.expires_at_ms THEN excluded.source ELSE subscriptions.source END,
+            updated_at_ms = CASE WHEN excluded.expires_at_ms > subscriptions.expires_at_ms THEN excluded.updated_at_ms ELSE subscriptions.updated_at_ms END
         `).bind(kanal, klucz, kickId, kanal, nick, nick, expiry, source, teraz, kanal, sourceKey, kanal, leaseToken),
         db.prepare(`
           SELECT CASE WHEN EXISTS (
