@@ -273,6 +273,35 @@ describe("OAuthTokenStore — runtime workerd i SQLite", () => {
     })).resolves.toEqual({ status: "processed" });
   });
 
+  it("serializuje różne webhooki KV jednego kanału", async () => {
+    const stub = utworzStub("kv-webhook-channel-lock");
+    const first = await stub.przejmijWebhookKV({
+      eventId: "01TESTEVENT0000000000000101",
+      eventType: "channel.subscription.renewal",
+    });
+    expect(first.status).toBe("acquired");
+
+    await expect(stub.przejmijWebhookKV({
+      eventId: "01TESTEVENT0000000000000102",
+      eventType: "channel.subscription.new",
+    })).resolves.toEqual({ status: "processing" });
+
+    await expect(stub.zakonczWebhookKV({
+      eventId: "01TESTEVENT0000000000000101",
+      leaseToken: first.leaseToken,
+    })).resolves.toBe(true);
+
+    const retry = await stub.przejmijWebhookKV({
+      eventId: "01TESTEVENT0000000000000102",
+      eventType: "channel.subscription.new",
+    });
+    expect(retry.status).toBe("acquired");
+    await expect(stub.zakonczWebhookKV({
+      eventId: "01TESTEVENT0000000000000102",
+      leaseToken: retry.leaseToken,
+    })).resolves.toBe(true);
+  });
+
   it("po awarii pozwala ponowić webhook, ale stary lease nie może go sfinalizować", async () => {
     const stub = utworzStub("kv-webhook-retry");
     const eventId = "01TESTEVENT0000000000000002";
