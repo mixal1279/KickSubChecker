@@ -14,7 +14,7 @@ Dane subskrypcji, zweryfikowane powiązania kont i deduplikacja webhooków są w
 ## Kompatybilność z działającym Workerem
 
 Zmiana zachowuje endpointy:
-- `/ljay-live` i `/ljay-live/start` — OAuth dla kanału `ljaylive`;
+- `/ljay-live` i `/ljay-live/start` — legacy OAuth dla kanału `ljaylive`; wymagają wcześniej skonfigurowanego, stabilnego `KICK_BROADCASTER_ID` (lub zgodnego, wcześniej utrwalonego `config:broadcaster_id`) i wiążą ten ID ze stanem callbacka. Nie są metodą pierwszego ustalenia kanału;
 - `/preview` — strona podglądu;
 - `/authorize`, `/callback`, `/webhook`, `/register-events`;
 - dotychczasowe endpointy `/api/*`.
