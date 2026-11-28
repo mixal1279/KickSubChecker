@@ -356,10 +356,22 @@ export class OAuthTokenStore extends DurableObject {
            lease_token = excluded.lease_token,
            lease_expires_at_ms = excluded.lease_expires_at_ms,
            expires_at_ms = excluded.expires_at_ms`,
-        eventId, eventType, leaseToken, teraz + 120_000, teraz + 30 * 24 * 60 * 60 * 1000,
+        eventId, eventType, leaseToken, teraz + 300_000, teraz + 30 * 24 * 60 * 60 * 1000,
       );
       return { status: 'acquired', leaseToken };
     });
+  }
+
+  async odnówWebhookKV({ eventId, leaseToken }) {
+    if (typeof eventId !== 'string' || !/^[A-Za-z0-9._:-]{1,200}$/.test(eventId)
+      || typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) return false;
+    return this.ctx.storage.transactionSync(() => this.sql.exec(
+      `UPDATE kv_webhook_events
+       SET lease_expires_at_ms = ?
+       WHERE event_id = ? AND status = 'processing' AND lease_token = ?
+         AND lease_expires_at_ms > ? RETURNING event_id`,
+      Date.now() + 300_000, eventId, leaseToken, Date.now(),
+    ).toArray().length === 1);
   }
 
   async zakonczWebhookKV({ eventId, leaseToken }) {
