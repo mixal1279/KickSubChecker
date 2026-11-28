@@ -70,7 +70,7 @@ Runner generuje tymczasową parę kluczy RSA, podpisuje testowe żądania i uruc
 - `POST /register-events` — administracyjna rejestracja eventów, wymaga `ADMIN_API_SECRET`.
 - `GET /api/check?username=nick` — status suba (`active`, `inactive` lub `unknown`), wymaga Bearer secret. Brak rekordu albo niepoprawna data wygaśnięcia zwraca `unknown`, a nie `inactive`.
 - `POST /api/link/start` — tworzy jednorazowy link OAuth dla ID Discorda, wymaga Bearer secret.
-- `POST /api/admin/migrate-kv` — migracja KV → D1; wymaga osobnego `ADMIN_API_SECRET` (nie `BOT_API_SECRET`), domyślnie wykonuje wyłącznie dry-run. Import uruchamia `?dry_run=false`.
+- `POST /api/admin/migrate-kv` — migracja KV → D1; wymaga osobnego `ADMIN_API_SECRET` (nie `BOT_API_SECRET`), domyślnie wykonuje wyłącznie dry-run. Import uruchamia `?dry_run=false&preflight_id=$PREFLIGHT_ID` i wymaga ukończonego, gotowego preflightu z tej samej sesji.
 - `GET /api/link?discord_id=ID` i `GET /api/links` — zweryfikowane powiązania, wymagają Bearer secret.
 
 ## Ważne ograniczenia
