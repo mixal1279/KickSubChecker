@@ -336,6 +336,16 @@ export class OAuthTokenStore extends DurableObject {
       if (obecny && obecny.status === 'processing' && obecny.lease_expires_at_ms > teraz) {
         return { status: 'processing' };
       }
+      // KV nie ma atomowego compare-and-set dla subskrypcji. Serializujemy
+      // wszystkie webhooki danego kanału, aby dwa różne eventy nie wykonały
+      // równoległego read-modify-write i nie nadpisały metadanych przy tym samym expiry.
+      const aktywnyWebhook = this.sql.exec(
+        `SELECT event_id FROM kv_webhook_events
+         WHERE status = 'processing' AND lease_expires_at_ms > ?
+         LIMIT 1`,
+        teraz,
+      ).toArray()[0];
+      if (aktywnyWebhook) return { status: 'processing' };
       this.sql.exec(
         `INSERT INTO kv_webhook_events
           (event_id, event_type, status, lease_token, lease_expires_at_ms, expires_at_ms)
