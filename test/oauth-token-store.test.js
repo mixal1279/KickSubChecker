@@ -42,14 +42,17 @@ function utworzMagazyn() {
         webhookiKV.set(event_id, { event_type, status: 'processing', lease_token, lease_expires_at_ms, expires_at_ms });
         return { toArray: () => [] };
       }
-      if (q.startsWith("UPDATE KV_WEBHOOK_EVENTS SET STATUS = 'PROCESSED'")) {
+      if (q.startsWith('UPDATE KV_WEBHOOK_EVENTS')) {
+        const processed = q.includes("'PROCESSED'");
+        if (processed) {
         const [expires_at_ms, event_id, lease_token, now] = args;
         const row = webhookiKV.get(event_id);
         if (!row || row.status !== 'processing' || row.lease_token !== lease_token || row.lease_expires_at_ms <= now) return { toArray: () => [] };
         Object.assign(row, { status: 'processed', lease_token: null, lease_expires_at_ms: null, expires_at_ms });
         return { toArray: () => [{ event_id }] };
       }
-      if (q.startsWith("UPDATE KV_WEBHOOK_EVENTS SET STATUS = 'FAILED'")) {
+        return { toArray: () => [{ event_id }] };
+        }
         const [event_id, lease_token, now] = args;
         const row = webhookiKV.get(event_id);
         if (!row || row.status !== 'processing' || row.lease_token !== lease_token || row.lease_expires_at_ms <= now) return { toArray: () => [] };
