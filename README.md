@@ -89,10 +89,12 @@ Backend v2 przechowuje powiązania, subskrypcje i webhooki w D1, a autorytatywne
 Szczegółowa, bezpieczna procedura znajduje się w [docs/backend-v2-migration.md](docs/backend-v2-migration.md). Najważniejsze:
 - skonfiguruj binding D1 (`DB`) i zastosuj migracje `0001` → `0002` → `0003` → `0004` → `0005` → `0006` → `0007`;
 - instalacja obsługuje jeden kanał Kick i jeden serwer Discord;
-- pozostaw `D1_ENABLED = "false"` i wykonaj dry-run endpointu `POST /api/admin/migrate-kv`;
-- przed importem włącz `MIGRATION_WRITE_FREEZE = "true"`, wdróż konfigurację i odczekaj co najmniej 2 minuty na zakończenie żądań in-flight;
-- podczas freeze Worker blokuje webhooki, callbacki OAuth, tworzenie nowych linków i rejestrację eventów kodem 503; Kick może ponowić webhooki;
-- wykonaj import z `?dry_run=false`, sprawdź raport, stare źródła `gift`, `new`, `renewal`, konflikty oraz statusy po nicku i ID;
-- w jednym wdrożeniu przełącz `D1_ENABLED = "true"` i `MIGRATION_WRITE_FREEZE = "false"`. Nie zdejmuj freeze przed cutoverem.
+- pozostaw `D1_ENABLED = "false"` i zastosuj wszystkie migracje SQL;
+- włącz `MIGRATION_WRITE_FREEZE = "true"`, wyłącz gradual deployments i potwierdź, że stare wersje Workera nie obsługują już ruchu;
+- odczekaj co najmniej 2 minuty po potwierdzeniu wycofania starych wersji; sam czas nie zastępuje weryfikacji;
+- wykonaj pełny globalny dry-run dopiero podczas freeze, używając jednego `preflight_id` dla wszystkich stron; wymagaj `cutover_ready = true` i zera błędów, skipów oraz duplikatów;
+- wykonaj import z `?dry_run=false`, utrzymując freeze; sprawdź markery, raport, źródła `gift`, `new`, `renewal` i dane po nicku oraz ID;
+- dopiero po pełnej weryfikacji i osobnej zgodzie wykonaj kontrolowane przełączenie `D1_ENABLED = "true"` oraz `MIGRATION_WRITE_FREEZE = "false"`;
+- szczegółowa procedura i warunki GO/NO-GO: [docs/cutover-runbook.md](docs/cutover-runbook.md).
 
 Nie usuwaj KV po przełączeniu — nadal przechowuje stan PKCE, jednorazowe linki i cache klucza publicznego. Tokeny właściciela są zapisywane w SQLite Durable Object. Endpoint migracyjny wymaga osobnego `ADMIN_API_SECRET`. Nie udostępniaj go botowi Discord ani nie używaj ponownie `BOT_API_SECRET`.
