@@ -677,6 +677,29 @@ test('błąd OAuth nie ujawnia treści odpowiedzi ani tokenów w logach', async 
   }
 });
 
+test('import migracji wymaga ukończonego preflightu przed kontaktem z Kick i D1', async () => {
+  const { env, zapisyKv, wywolaniaD1 } = utworzEnv();
+  const poprzedniFetch = globalThis.fetch;
+  let wywolaniaHttp = 0;
+  globalThis.fetch = async () => {
+    wywolaniaHttp++;
+    throw new Error('Kick nie powinien być wywołany bez preflight_id.');
+  };
+  try {
+    const response = await worker.fetch(new Request(
+      'https://worker.test/api/admin/migrate-kv?dry_run=false',
+      { method: 'POST', headers: { Authorization: `Bearer ${sekretAdmina}` } },
+    ), env);
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { error: 'preflight_required' });
+    assert.equal(wywolaniaHttp, 0);
+    assert.deepEqual(zapisyKv, []);
+    assert.deepEqual(wywolaniaD1, []);
+  } finally {
+    globalThis.fetch = poprzedniFetch;
+  }
+});
+
 test('import migracji odrzuca brak write freeze przed kontaktem z Kick i D1', async () => {
   const { env, zapisyKv, wywolaniaD1 } = utworzEnv();
   env.MIGRATION_WRITE_FREEZE = 'false';
