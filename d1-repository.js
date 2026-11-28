@@ -190,7 +190,7 @@ export function utworzRepozytoriumD1(db) {
       const kickId = kickUserId == null ? null : wymagajId(kickUserId, 'ID użytkownika Kick');
       const expiry = Number(expiresAtMs);
       if (!Number.isSafeInteger(expiry) || expiry <= 0) throw new TypeError('Nieprawidłowa data wygaśnięcia subskrypcji.');
-      const znormalizowaneZrodlo = normalizujSource(source);
+      if (!SOURCE_TYPES.has(source)) throw new TypeError('Nieobsługiwane źródło subskrypcji.');
       const klucz = kickId ? `id:${kickId}` : `name:${nick.toLowerCase()}`;
       const polecenia = [];
       if (kickId) {
@@ -232,7 +232,7 @@ export function utworzRepozytoriumD1(db) {
             WHEN excluded.expires_at_ms > subscriptions.expires_at_ms
             THEN excluded.updated_at_ms ELSE subscriptions.updated_at_ms
           END
-      `).bind(kanal, klucz, kickId, nick, expiry, znormalizowaneZrodlo, Date.now()));
+      `).bind(kanal, klucz, kickId, nick, expiry, source, Date.now()));
       const wyniki = await db.batch(polecenia);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Zapis subskrypcji (operacja ${i + 1})`));
     },
