@@ -32,6 +32,8 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+      - name: Zainstaluj zablokowane zależności
+        run: npm ci --no-audit --no-fund
       - name: Sprawdź składnię
         run: npm run check
       - name: Uruchom testy
@@ -42,11 +44,7 @@ jobs:
         run: npm test
       - name: Uruchom syntetyczne testy webhooków
         run: npm run test:webhooks
-      - name: Zainstaluj narzędzia testowe Durable Objects
-        run: npm install --no-package-lock --no-audit --no-fund
-      - name: Przygotuj tymczasowy lockfile do audytu
-        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-      - name: Audytuj zależności testowe
+      - name: Audytuj zablokowane zależności
         run: npm audit --audit-level=moderate
       - name: Testuj Durable Objects w runtime workerd
         run: npm run test:do
@@ -67,6 +65,8 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 18.17.0
+      - name: Zainstaluj zależności produkcyjne
+        run: npm ci --omit=dev --no-audit --no-fund
       - name: Sprawdź składnię
         run: npm run check
       - name: Uruchom testy zgodności Node 18
