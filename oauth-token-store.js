@@ -60,6 +60,14 @@ export class OAuthTokenStore extends DurableObject {
       )
     `);
     this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS request_rate_limits (
+        rate_key TEXT PRIMARY KEY,
+        request_count INTEGER NOT NULL,
+        reset_at_ms INTEGER NOT NULL
+      )
+    `);
+    this.sql.exec('CREATE INDEX IF NOT EXISTS idx_request_rate_limits_reset ON request_rate_limits(reset_at_ms)');
+    this.sql.exec(`
       CREATE TABLE IF NOT EXISTS kv_webhook_events (
         event_id TEXT PRIMARY KEY,
         event_type TEXT NOT NULL,
@@ -323,6 +331,39 @@ export class OAuthTokenStore extends DurableObject {
       'DELETE FROM oauth_locks WHERE lock_name = ? AND reservation_id = ? RETURNING lock_name',
       nazwa, id,
     ).toArray().length === 1);
+  }
+
+  async consumujLimitZadania(rateKey, limit, windowMs) {
+    if (typeof rateKey !== 'string' || !/^[A-Za-z0-9_-]{20,64}:[a-z0-9_-]{1,32}$/.test(rateKey)
+      || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
+      || !Number.isSafeInteger(windowMs) || windowMs < 1_000 || windowMs > 3_600_000) {
+      throw new TypeError('Nieprawidłowe parametry limitu żądań.');
+    }
+    const teraz = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      this.sql.exec('DELETE FROM request_rate_limits WHERE reset_at_ms <= ?', teraz);
+      const wpis = this.sql.exec(
+        'SELECT request_count, reset_at_ms FROM request_rate_limits WHERE rate_key = ?',
+        rateKey,
+      ).toArray()[0];
+      if (!wpis || wpis.reset_at_ms <= teraz) {
+        this.sql.exec(
+          `INSERT INTO request_rate_limits (rate_key, request_count, reset_at_ms)
+           VALUES (?, 1, ?)
+           ON CONFLICT(rate_key) DO UPDATE SET request_count = 1, reset_at_ms = excluded.reset_at_ms`,
+          rateKey, teraz + windowMs,
+        );
+        return { allowed: true, retryAfterMs: 0 };
+      }
+      if (wpis.request_count >= limit) {
+        return { allowed: false, retryAfterMs: Math.max(1, wpis.reset_at_ms - teraz) };
+      }
+      this.sql.exec(
+        'UPDATE request_rate_limits SET request_count = request_count + 1 WHERE rate_key = ?',
+        rateKey,
+      );
+      return { allowed: true, retryAfterMs: 0 };
+    });
   }
 
   async przejmijWebhookKV({ eventId, eventType }) {
