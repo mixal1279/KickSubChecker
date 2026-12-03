@@ -9,7 +9,7 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
-const { resolveSubscriptionStatus, decideRoleAction, isSameLinkedAccount } = require('./role-sync.cjs');
+const { resolveSubscriptionStatus, decideRoleAction, isSameLinkedAccount, isUnknownGuildMemberError } = require('./role-sync.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
 const SYNC_INTERVAL_MS = 10 * 60 * 1000;
@@ -115,10 +115,15 @@ async function syncRoles(logFn = console.log) {
       if (!/^\d{17,20}$/.test(discordId) || (!USERNAME_RE.test(username) && !/^[0-9]{1,32}$/.test(kickUserId))) { stats.errors++; continue; }
       stats.checked++;
       try {
-        const [data, member] = await Promise.all([
-          checkSub(username, kickUserId || null), guild.members.fetch(discordId).catch(() => null)
+        const [data, memberResult] = await Promise.all([
+          checkSub(username, kickUserId || null),
+          guild.members.fetch(discordId).then(member => ({ member }), error => ({ error })),
         ]);
-        if (!member) continue; // Użytkownik nie należy już do serwera.
+        if (memberResult.error) {
+          if (isUnknownGuildMemberError(memberResult.error)) continue; // Użytkownik nie należy już do serwera.
+          throw memberResult.error; // Błędy API/sieci muszą trafić do stats.errors.
+        }
+        const member = memberResult.member;
         const hasRole = member.roles.cache.has(role.id);
         // Brak rekordu lub niepoprawne dane oznaczają status nieznany, a nie brak subskrypcji.
         // Dla starszej wersji Workera false nie wystarcza do odebrania roli.
