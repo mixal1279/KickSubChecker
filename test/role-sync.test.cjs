@@ -121,6 +121,7 @@ test('przejściowe awarie Workera zatrzymują cykl synchronizacji', () => {
     { status: 408 }, { status: 425 }, { status: 429 }, { status: 503 },
     { code: 'ECONNRESET' }, { cause: { code: 'ETIMEDOUT' } },
     { name: 'AbortError' }, { name: 'FetchError' },
+    new TypeError('fetch failed'), new TypeError('Network error'),
   ]) assert.equal(isTransientWorkerError(error), true);
   for (const error of [
     { status: 400 }, { status: 401 }, { status: 403 },
