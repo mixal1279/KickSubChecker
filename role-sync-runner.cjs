@@ -53,12 +53,25 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
         return stats;
       }
 
-      const linksResponse = await workerRequest('/api/links');
-      if (!linksResponse || !Array.isArray(linksResponse.links)) {
-        throw new Error('Worker zwrócił nieprawidłową listę powiązań.');
-      }
+      const links = [];
+      let cursor = null;
+      let pageCount = 0;
+      do {
+        const params = new URLSearchParams({ limit: '100' });
+        if (cursor) params.set('cursor', cursor);
+        const linksResponse = await workerRequest(`/api/links?${params.toString()}`);
+        if (!linksResponse || !Array.isArray(linksResponse.links)
+          || (linksResponse.next_cursor != null && typeof linksResponse.next_cursor !== 'string')) {
+          throw new Error('Worker zwrócił nieprawidłową stronę powiązań.');
+        }
+        links.push(...linksResponse.links);
+        cursor = linksResponse.next_cursor || null;
+        pageCount++;
+        if (pageCount > 100) throw new Error('Lista powiązań przekroczyła limit 10 000 rekordów na jeden cykl synchronizacji.');
+        if (cursor && linksResponse.links.length === 0) throw new Error('Worker zwrócił kursor bez rekordów; przerwano paginację.');
+      } while (cursor);
 
-      for (const link of linksResponse.links) {
+      for (const link of links) {
         const discordId = String(link.discord_id || '');
         const username = String(link.username || '');
         const kickUserId = String(link.kick_user_id || '');
