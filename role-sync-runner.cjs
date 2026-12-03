@@ -191,6 +191,9 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
         logFn('Synchronizacja przerwana: skonfigurowany serwer Discord nie istnieje lub bot utracił do niego dostęp (Unknown Guild).');
       } else if (isUnknownRoleError(error)) {
         logFn('Synchronizacja przerwana: skonfigurowana rola nie istnieje na serwerze (Unknown Role).');
+      } else if (isTransientWorkerError(error) || isFatalWorkerError(error)) {
+        workerUnavailable = true;
+        logFn(`Synchronizacja przerwana: Cloudflare Worker jest niedostępny lub odrzuca żądania (${error.message}). Sprawdź WORKER_URL i BOT_API_SECRET.`);
       } else if (isTransientDiscordError(error) || isFatalDiscordError(error)) {
         discordUnavailable = true;
         logFn(`Synchronizacja przerwana: Discord API jest niedostępne lub odmawia dostępu (${error.message}). Sprawdź stan API, uprawnienia bota i konfigurację serwera.`);
