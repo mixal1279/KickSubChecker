@@ -272,6 +272,34 @@ test('legacy OAuth zapisuje stabilny broadcaster ID w stanie callbacka', async (
   const state = new URL(response.headers.get('Location')).searchParams.get('state');
   const pending = env.wpisy.get(state);
   assert.equal(pending.dane.expected_broadcaster_id, '123456789');
+  assert.ok(Number.isSafeInteger(pending.dane.generacja) && pending.dane.generacja >= 1);
+});
+
+test('legacy /ljay-live callback przechodzi walidację generacji i zapisuje tokeny właściciela', async () => {
+  const env = utworzEnv();
+  const start = await worker.fetch(request('/ljay-live'), env);
+  assert.equal(start.status, 302);
+  const state = new URL(start.headers.get('Location')).searchParams.get('state');
+  const pending = env.wpisy.get(state);
+  assert.ok(Number.isSafeInteger(pending.dane.generacja));
+
+  await zMockowanymFetch(async (url, options = {}) => {
+    if (String(url).includes('/oauth/token')) {
+      const body = new URLSearchParams(options.body);
+      assert.equal(body.get('code_verifier'), verifier);
+      return odpowiedzKick({ access_token: 'legacy-access', refresh_token: 'legacy-refresh', expires_in: 3600 });
+    }
+    if (String(url).includes('/public/v1/users')) {
+      return odpowiedzKick({ data: [{ user_id: '123456789', username: 'ljaylive' }] });
+    }
+    throw new Error('Nieoczekiwany endpoint');
+  }, async () => {
+    const callback = await worker.fetch(request(`/callback?code=${code}&state=${state}`), env);
+    assert.equal(callback.status, 200);
+  });
+  assert.equal(env.pobierzTokeny().access_token, 'legacy-access');
+  assert.equal(env.pobierzTokeny().refresh_token, 'legacy-refresh');
+  assert.equal(await env.SUBS_KV.get('config:broadcaster_id'), '123456789');
 });
 
 test('/api/link/start ogranicza generowanie linków dla jednego konta Discord', async () => {
