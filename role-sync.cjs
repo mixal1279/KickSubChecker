@@ -23,6 +23,18 @@ function isStatusStillCurrent(action, latestStatus) {
 // A role decision is valid only for the Kick account that was checked.
 // If either snapshot has an ID, both IDs must match; username is only a
 // fallback for legacy links that have no ID in either snapshot.
+function isTransientDiscordError(error) {
+  if (!error || typeof error !== 'object') return false;
+  const status = Number(error.status ?? error.statusCode ?? error.httpStatus);
+  if (status === 429 || status >= 500) return true;
+  if (error.name === 'AbortError' || error.name === 'FetchError') return true;
+  const codes = new Set([
+    'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNREFUSED',
+    'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET',
+  ]);
+  return codes.has(String(error.code || '')) || codes.has(String(error.cause?.code || ''));
+}
+
 function isUnknownGuildMemberError(error) {
   const code = Number(error?.code ?? error?.rawError?.code);
   return code === 10007; // Discord API: Unknown Member (user left the guild).
@@ -40,4 +52,4 @@ function isSameLinkedAccount(snapshot, current) {
   return Boolean(snapshotUsername && currentUsername && snapshotUsername === currentUsername);
 }
 
-module.exports = { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError };
+module.exports = { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError };
