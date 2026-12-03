@@ -1549,9 +1549,12 @@ async function handleApi(request, env) {
             }
             raport.links_valid++;
             try {
+              const linkedAtMs = Date.parse(record?.linked_at || '');
               const nowy = await repo.importujPowiazanieMigracja({
                 broadcasterId: owner.user_id, sourceKey: key.name,
-                discordUserId: discordId, kickUserId: kickId, kickUsername: username, leaseToken,
+                discordUserId: discordId, kickUserId: kickId, kickUsername: username,
+                linkedAtMs: Number.isSafeInteger(linkedAtMs) && linkedAtMs > 0 ? linkedAtMs : undefined,
+                leaseToken,
               });
               if (nowy) {
                 raport.links_imported++;
