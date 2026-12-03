@@ -14,6 +14,12 @@ function decideRoleAction(status, hasRole) {
   return 'none';
 }
 
+function isStatusStillCurrent(action, latestStatus) {
+  if (action === 'add') return latestStatus === 'active';
+  if (action === 'remove') return latestStatus === 'inactive';
+  return false;
+}
+
 // A role decision is valid only for the Kick account that was checked.
 // If either snapshot has an ID, both IDs must match; username is only a
 // fallback for legacy links that have no ID in either snapshot.
@@ -34,4 +40,4 @@ function isSameLinkedAccount(snapshot, current) {
   return Boolean(snapshotUsername && currentUsername && snapshotUsername === currentUsername);
 }
 
-module.exports = { resolveSubscriptionStatus, decideRoleAction, isSameLinkedAccount, isUnknownGuildMemberError };
+module.exports = { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError };
