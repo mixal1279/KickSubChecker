@@ -960,7 +960,7 @@ async function handleWebhook(request, env) {
     return text('Broadcaster mismatch', 403);
   }
   const zapisaneSubskrypcje = await env.SUBS_KV.get('kick:webhook:subscription_ids', 'json');
-  const poprawneSubscriptionId = /^[A-Za-z0-9-]{1,128}$/.test(subscriptionId);
+  const poprawneSubscriptionId = /^[^\\s\\x00-\\x1F\\x7F]{1,128}$/u.test(subscriptionId);
   if (!poprawneSubscriptionId) return text('Unknown webhook subscription', 403);
   if (zapisaneSubskrypcje === null) {
     const bootstrapKey = 'kick:webhook:subscription_ids:bootstrap_started_at';
