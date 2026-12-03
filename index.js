@@ -652,12 +652,11 @@ async function handleCallback(request, env) {
       if (repo) {
         const broadcasterId = await pobierzBroadcasterId(env);
         try {
+          // Link i backfill historycznych subskrypcji są jednym batch-em D1.
+          // Nie raportujemy callbacka jako nieudanego po częściowym zapisaniu linku.
           await repo.polaczKonto({
             broadcasterId, discordUserId: pending.discord_id,
             kickUserId: user.user_id, kickUsername: username,
-          });
-          await repo.uzupelnijIdSubskrypcjiPoNicku({
-            broadcasterId, kickUserId: user.user_id, kickUsername: username,
           });
         } catch (error) {
           if (/UNIQUE|constraint/i.test(error.message)) return text('To konto Kick jest już połączone z innym kontem Discord na tym kanale.', 409);
