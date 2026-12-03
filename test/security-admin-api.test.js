@@ -173,3 +173,38 @@ test('identyczny sekret bota i administratora blokuje dostęp administracyjny', 
   assert.equal(response.status, 401);
   assert.deepEqual(await response.json(), { error: 'unauthorized' });
 });
+
+
+test('read-only API endpoints reject methods other than GET', async () => {
+  for (const path of [
+    '/api/check?username=testuser',
+    '/api/link?discord_id=123456789012345678',
+    '/api/links',
+  ]) {
+    const response = await worker.fetch(new Request(`https://worker.test${path}`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer bot-secret' },
+    }), utworzEnv({ BOT_API_SECRET: 'bot-secret' }));
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get('Allow'), 'GET');
+    assert.deepEqual(await response.json(), { error: 'method_not_allowed' });
+  }
+});
+
+test('link start requires small JSON body with a string Discord ID', async () => {
+  const cases = [
+    { headers: { 'Content-Type': 'text/plain' }, body: '{"discord_id":"123456789012345678"}', status: 415, error: 'content_type_must_be_json' },
+    { headers: { 'Content-Type': 'application/json' }, body: 'x'.repeat(1025), status: 413, error: 'payload_too_large' },
+    { headers: { 'Content-Type': 'application/json' }, body: '{"discord_id":123456789012345678}', status: 400, error: 'invalid_discord_id' },
+    { headers: { 'Content-Type': 'application/json' }, body: '{"discord_id":"123456789012345678","extra":true}', status: 400, error: 'invalid_request_body' },
+  ];
+  for (const item of cases) {
+    const response = await worker.fetch(new Request('https://worker.test/api/link/start', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer bot-secret', ...item.headers },
+      body: item.body,
+    }), utworzEnv({ BOT_API_SECRET: 'bot-secret' }));
+    assert.equal(response.status, item.status);
+    assert.deepEqual(await response.json(), { error: item.error });
+  }
+});
