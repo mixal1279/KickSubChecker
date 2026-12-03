@@ -22,7 +22,7 @@ function utworzMagazyn() {
         if (q.includes('OAUTH_CREDENTIALS')) tabelaTokenowUtworzona = true;
         return { toArray: () => [] };
       }
-      if (q.startsWith('DELETE FROM KV_WEBHOOK_EVENTS WHERE EXPIRES_AT_MS <= ?')) {
+      if (q.startsWith('DELETE FROM KV_WEBHOOK_EVENTS')) {
         for (const [id, row] of webhookiKV) {
           const expired = row.expires_at_ms <= args[0];
           const staleProcessing = row.status === 'processing' && row.lease_expires_at_ms <= args[1];
