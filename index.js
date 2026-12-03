@@ -2006,3 +2006,4 @@ export default {
     );
   },
 };
+export { fetchKickPublicKey };
