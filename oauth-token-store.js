@@ -322,7 +322,12 @@ export class OAuthTokenStore extends DurableObject {
     const teraz = Date.now();
     const leaseToken = crypto.randomUUID();
     return this.ctx.storage.transactionSync(() => {
-      this.sql.exec('DELETE FROM kv_webhook_events WHERE expires_at_ms <= ? AND status != \'processing\'', teraz);
+      this.sql.exec(
+        `DELETE FROM kv_webhook_events
+         WHERE expires_at_ms <= ?
+           AND (status != 'processing' OR lease_expires_at_ms <= ?)`,
+        teraz, teraz,
+      );
       const obecny = this.sql.exec(
         'SELECT event_type, status, lease_expires_at_ms, expires_at_ms FROM kv_webhook_events WHERE event_id = ?',
         eventId,
