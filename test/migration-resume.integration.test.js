@@ -201,6 +201,15 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
   let stanGlobalnyCutoveru = null;
   const preflightId = '22222222-2222-4222-8222-222222222222';
   const magazynPreflightu = {
+    // Import korzysta z istniejącej, ukończonej sesji preflightu.
+    // Metody tworzenia i aktualizacji sesji są wymagane przez kontrakt DO,
+    // ale w tych testach nie wykonujemy ponownie dry-run.
+    async utworzPreflightMigracji() {
+      throw new Error('Test importu nie powinien tworzyć nowego preflightu.');
+    },
+    async zapiszStronePreflightMigracji() {
+      throw new Error('Test importu nie powinien modyfikować preflightu.');
+    },
     async pobierzPreflightMigracji({ broadcasterId, sessionId }) {
       if (broadcasterId !== kanal || sessionId !== preflightId) return null;
       const linki = [...wpisy.keys()].filter(key => key.startsWith('link:discord:')).length;
