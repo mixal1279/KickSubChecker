@@ -2,7 +2,11 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { resolveSubscriptionStatus, decideRoleAction } = require('../role-sync.cjs');
+const {
+  resolveSubscriptionStatus,
+  decideRoleAction,
+  isSameLinkedAccount,
+} = require('../role-sync.cjs');
 
 test('jawny status active nadaje rolę tylko gdy jej brakuje', () => {
   assert.equal(resolveSubscriptionStatus({ status: 'active', subscribed: true }), 'active');
@@ -34,4 +38,43 @@ test('starsza odpowiedź subscribed=true nadal może nadać rolę', () => {
   const status = resolveSubscriptionStatus({ subscribed: true });
   assert.equal(status, 'active');
   assert.equal(decideRoleAction(status, false), 'add');
+});
+
+test('świeże powiązanie z tym samym Kick ID potwierdza snapshot', () => {
+  assert.equal(isSameLinkedAccount(
+    { username: 'oldname', kick_user_id: '12345' },
+    { username: 'newname', kick_user_id: '12345' },
+  ), true);
+});
+
+test('zmiana Kick ID unieważnia wynik sprawdzenia starego konta', () => {
+  assert.equal(isSameLinkedAccount(
+    { username: 'konto-a', kick_user_id: '12345' },
+    { username: 'konto-b', kick_user_id: '67890' },
+  ), false);
+});
+
+test('brak lub usunięcie świeżego powiązania działa fail-closed', () => {
+  const snapshot = { username: 'konto-a', kick_user_id: '12345' };
+  assert.equal(isSameLinkedAccount(snapshot, null), false);
+  assert.equal(isSameLinkedAccount(snapshot, {}), false);
+  assert.equal(isSameLinkedAccount(snapshot, { username: 'konto-a', kick_user_id: null }), false);
+});
+
+test('legacy linki bez ID porównują nick bez uwzględniania wielkości liter', () => {
+  assert.equal(isSameLinkedAccount(
+    { username: 'Czituch' },
+    { username: 'czituch' },
+  ), true);
+  assert.equal(isSameLinkedAccount(
+    { username: 'Czituch' },
+    { username: 'inne-konto' },
+  ), false);
+});
+
+test('pojawienie się tylko jednego Kick ID nie jest uznawane za to samo konto', () => {
+  assert.equal(isSameLinkedAccount(
+    { username: 'konto-a' },
+    { username: 'konto-a', kick_user_id: '12345' },
+  ), false);
 });
