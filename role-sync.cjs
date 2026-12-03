@@ -26,7 +26,7 @@ function isStatusStillCurrent(action, latestStatus) {
 function isTransientDiscordError(error) {
   if (!error || typeof error !== 'object') return false;
   const status = Number(error.status ?? error.statusCode ?? error.httpStatus);
-  if (status === 429 || status >= 500) return true;
+  if (status === 408 || status === 425 || status === 429 || status >= 500) return true;
   if (error.name === 'AbortError' || error.name === 'FetchError') return true;
   if (error.name === 'TypeError' && /fetch failed|network error|failed to fetch/i.test(String(error.message || ''))) return true;
   const codes = new Set([
