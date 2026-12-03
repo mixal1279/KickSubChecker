@@ -49,7 +49,7 @@ Projekt ma dwie osobne części: `KickSubChecker.cjs` to bot Discord (Node.js), 
 3. Sprawdź składnię: `npm run check`. Testy Workera uruchom przez `npm test`.
 4. Uruchom bota: `npm start`.
 5. Na serwerze Discord użyj `/config-rola` i wybierz rolę subskrybenta.
-6. Użytkownicy uruchamiają `/polacz-konto`, otwierają jednorazowy link i logują się do Kick. Nick jest pobierany bezpośrednio z autoryzowanego konta. `/moj-status` pokazuje status. `/sprawdz-suba` pozwala sprawdzić publicznie status nicku, ale nie wiąże go z użytkownikiem. Synchronizacja ról działa co 10 minut; administrator może użyć `/sprawdz-teraz`. Komendy sprawdzające mają 5-sekundowy cooldown na użytkownika, `/polacz-konto` 60 sekund, a ręczna synchronizacja 30 sekund.
+6. Użytkownicy uruchamiają `/polacz-konto`, otwierają jednorazowy link i logują się do Kick. Nick jest pobierany bezpośrednio z autoryzowanego konta. `/moj-status` pokazuje status. `/sprawdz-suba` pozwala sprawdzić publicznie status nicku, ale nie wiąże go z użytkownikiem. Synchronizacja ról działa co 10 minut; administrator może użyć `/sprawdz-teraz`. Komendy sprawdzające mają 5-sekundowy cooldown na użytkownika, `/polacz-konto` 60 sekund, a ręczna synchronizacja 30 sekund. Dodatkowo Worker ogranicza `/api/link/start` do 5 prób na konto Discord w 10 minut, a publiczny `/ljay-live` do 5 prób z jednego adresu IP na minutę; limity są egzekwowane atomowo przez Durable Objects.
 
 ## Syntetyczny test webhooków
 
