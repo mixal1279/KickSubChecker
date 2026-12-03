@@ -708,3 +708,34 @@ test('zweryfikowane powiązanie uzupełnia ID historycznej subskrypcji po nicku'
   assert.ok(call.sql.includes('COUNT(DISTINCT kick_user_id)'));
   assert.deepEqual(call.args, ['34567', '12345', 'OldName', '12345', 'OldName']);
 });
+
+
+test('atomowe przygotowanie migracji propaguje awarię D1 batch po poprawnym przygotowaniu statements', async () => {
+  let prepareCalls = 0;
+  let batchCalls = 0;
+  const db = {
+    prepare(sql) {
+      prepareCalls++;
+      return {
+        sql,
+        bind(...args) { return { sql, args }; },
+      };
+    },
+    async batch(statements) {
+      batchCalls++;
+      assert.equal(statements.length, 2);
+      assert.ok(statements.every((statement) => typeof statement.sql === 'string' && Array.isArray(statement.args)));
+      throw new Error('D1 batch unavailable');
+    },
+  };
+  const repo = utworzRepozytoriumD1(db);
+  await assert.rejects(repo.zapewnijKanalIPrzejmijMigracje({
+    broadcasterId: '12345',
+    username: 'TestChannel',
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    teraz: 1_000_000,
+    leaseMs: 60_000,
+  }), /D1 batch unavailable/);
+  assert.equal(prepareCalls, 2);
+  assert.equal(batchCalls, 1);
+});
