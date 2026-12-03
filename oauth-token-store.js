@@ -303,6 +303,19 @@ export class OAuthTokenStore extends DurableObject {
     return wynik.length === 1 ? id : null;
   }
 
+  async odnówBlokade(nazwa, id, czasRezerwacji = 30_000) {
+    if (typeof nazwa !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(nazwa)
+      || typeof id !== 'string' || id.length > 64
+      || !Number.isSafeInteger(czasRezerwacji) || czasRezerwacji < 1_000 || czasRezerwacji > 120_000) return false;
+    const teraz = Date.now();
+    return this.ctx.storage.transactionSync(() => this.sql.exec(
+      `UPDATE oauth_locks SET lease_until = ?
+       WHERE lock_name = ? AND reservation_id = ? AND lease_until > ?
+       RETURNING lock_name`,
+      teraz + czasRezerwacji, nazwa, id, teraz,
+    ).toArray().length === 1);
+  }
+
   async zwolnijBlokade(nazwa, id) {
     if (typeof nazwa !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(nazwa)
       || typeof id !== 'string' || id.length > 64) return false;
