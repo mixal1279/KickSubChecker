@@ -748,11 +748,22 @@ async function handleCallback(request, env) {
 
           if (existingByName && existingByName.discord_id !== pending.discord_id) {
             const oldKickId = existingByName.kick_user_id == null ? null : String(existingByName.kick_user_id);
-            // Nick bez stabilnego ID to legacy wpis: konflikt rozstrzygamy zachowawczo.
-            if (oldKickId === null || oldKickId === String(user.user_id)) {
-              return text('Ten nick Kick jest już powiązany z innym kontem Discord. Skontaktuj się z administratorem.', 409);
+            const nameOwner = await env.SUBS_KV.get(`link:discord:${existingByName.discord_id}`, 'json');
+            const ownerKickId = nameOwner?.kick_user_id == null ? null : String(nameOwner.kick_user_id);
+            const ownerUsername = String(nameOwner?.username || '').toLowerCase();
+            const staleNameIndex = !nameOwner
+              || ownerUsername !== username.toLowerCase()
+              || ownerKickId !== oldKickId;
+            if (staleNameIndex) {
+              if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
+              await env.SUBS_KV.delete(kickNameKey);
+            } else {
+              // Nick bez stabilnego ID to legacy wpis: konflikt rozstrzygamy zachowawczo.
+              if (oldKickId === null || oldKickId === String(user.user_id)) {
+                return text('Ten nick Kick jest już powiązany z innym kontem Discord. Skontaktuj się z administratorem.', 409);
+              }
+              // Nick mógł zostać zwolniony i ponownie przydzielony przez Kick.
             }
-            // Nick mógł zostać zwolniony i ponownie przydzielony przez Kick.
           }
 
           // Najpierw zapisujemy indeks unikalności. Jeśli Worker przerwie się
