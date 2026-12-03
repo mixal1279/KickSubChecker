@@ -57,6 +57,17 @@ function utworzEnv({ freeze = 'false', awariaZapisu = false } = {}) {
       return true;
     },
     async zapiszOdswiezoneTokeny() { return false; },
+    async consumujLimitZadania(rateKey, limit, windowMs) {
+      const now = Date.now();
+      const current = limityZadan.get(rateKey);
+      if (!current || current.resetAt <= now) {
+        limityZadan.set(rateKey, { count: 1, resetAt: now + windowMs });
+        return { allowed: true, retryAfterMs: 0 };
+      }
+      if (current.count >= limit) return { allowed: false, retryAfterMs: current.resetAt - now };
+      current.count += 1;
+      return { allowed: true, retryAfterMs: 0 };
+    },
     async zarezerwujBlokade() { return 'lock'; },
     async odnówBlokade() { return true; },
     async zwolnijBlokade() { return true; },
@@ -179,8 +190,8 @@ async function wlaczD1(env, { uniqueConflict = false } = {}) {
   await env.SUBS_KV.put('config:broadcaster_username', 'testchannel');
 }
 
-function request(path, method = 'GET') {
-  return new Request(`https://worker.test${path}`, { method });
+function request(path, method = 'GET', headers = {}) {
+  return new Request(`https://worker.test${path}`, { method, headers: { 'CF-Connecting-IP': '203.0.113.10', ...headers } });
 }
 
 function odpowiedzKick(data, status = 200) {
@@ -260,6 +271,18 @@ test('legacy OAuth zapisuje stabilny broadcaster ID w stanie callbacka', async (
   const state = new URL(response.headers.get('Location')).searchParams.get('state');
   const pending = env.wpisy.get(state);
   assert.equal(pending.dane.expected_broadcaster_id, '123456789');
+});
+
+test('/ljay-live ogranicza próby autoryzacji z jednego adresu IP', async () => {
+  const env = utworzEnv();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const response = await worker.fetch(request('/ljay-live'), env);
+    assert.equal(response.status, 302);
+  }
+  const blocked = await worker.fetch(request('/ljay-live'), env);
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get('Retry-After'), '60');
+  assert.equal(env.zdarzenia.filter((event) => event.operacja === 'zapisz-state').length, 5);
 });
 
 test('/ljay-live i /ljay-live/start działają bez freeze i nie żądają channel:read', async () => {
