@@ -29,7 +29,6 @@ function isTransientDiscordError(error) {
   if (status === 429 || status >= 500) return true;
   if (error.name === 'AbortError' || error.name === 'FetchError') return true;
   if (error.name === 'TypeError' && /fetch failed|network error|failed to fetch/i.test(String(error.message || ''))) return true;
-  if (error.name === 'TypeError' && /fetch failed|network error|failed to fetch/i.test(String(error.message || ''))) return true;
   const codes = new Set([
     'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNREFUSED',
     'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET',
@@ -42,6 +41,7 @@ function isTransientWorkerError(error) {
   const status = Number(error.status ?? error.statusCode ?? error.httpStatus);
   if (status === 408 || status === 425 || status === 429 || status >= 500) return true;
   if (error.name === 'AbortError' || error.name === 'FetchError') return true;
+  if (error.name === 'TypeError' && /fetch failed|network error|failed to fetch/i.test(String(error.message || ''))) return true;
   const codes = new Set([
     'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNREFUSED',
     'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET',
