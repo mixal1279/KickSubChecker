@@ -223,9 +223,17 @@ export class OAuthTokenStore extends DurableObject {
   async alarm() {
     const teraz = Date.now();
     this.ctx.storage.transactionSync(() => {
-      this.sql.exec('DELETE FROM oauth_tokens WHERE wygasa_at <= ?', teraz);
+      // Rezerwacja rozpoczęta przed wygaśnięciem może dokończyć wymianę OAuth.
+      this.sql.exec(
+        'DELETE FROM oauth_tokens WHERE wygasa_at <= ? AND (rezerwacja_do IS NULL OR rezerwacja_do <= ?)',
+        teraz, teraz,
+      );
     });
-    const wynik = this.sql.exec('SELECT MIN(wygasa_at) AS najblizsze FROM oauth_tokens').toArray()[0];
+    const wynik = this.sql.exec(
+      `SELECT MIN(CASE WHEN rezerwacja_do > ? THEN rezerwacja_do ELSE wygasa_at END) AS najblizsze
+       FROM oauth_tokens`,
+      teraz,
+    ).toArray()[0];
     if (Number.isSafeInteger(wynik?.najblizsze)) {
       await this.ctx.storage.setAlarm(wynik.najblizsze);
     }
@@ -251,8 +259,9 @@ export class OAuthTokenStore extends DurableObject {
         'SELECT typ, dane, wygasa_at, rezerwacja_do FROM oauth_tokens WHERE token = ?',
         token,
       ).toArray()[0];
-      if (!wpis || wpis.typ !== typ || wpis.wygasa_at <= teraz) {
-        if (wpis) this.sql.exec('DELETE FROM oauth_tokens WHERE token = ?', token);
+      if (!wpis || wpis.typ !== typ) return null;
+      if (wpis.wygasa_at <= teraz) {
+        this.sql.exec('DELETE FROM oauth_tokens WHERE token = ?', token);
         return null;
       }
       if (wpis.rezerwacja_do != null && wpis.rezerwacja_do > teraz) return null;
