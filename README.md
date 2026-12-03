@@ -73,14 +73,14 @@ Runner generuje tymczasową parę kluczy RSA, podpisuje testowe żądania i uruc
 - `GET /api/check?username=nick` — status suba (`active`, `inactive` lub `unknown`), wymaga Bearer secret. Brak rekordu albo niepoprawna data wygaśnięcia zwraca `unknown`, a nie `inactive`.
 - `POST /api/link/start` — tworzy jednorazowy link OAuth dla ID Discorda, wymaga Bearer secret.
 - `POST /api/admin/migrate-kv` — migracja KV → D1; wymaga osobnego `ADMIN_API_SECRET` (nie `BOT_API_SECRET`), domyślnie wykonuje wyłącznie dry-run. Import uruchamia `?dry_run=false&preflight_id=$PREFLIGHT_ID` i wymaga ukończonego, gotowego preflightu z tej samej sesji.
-- `GET /api/link?discord_id=ID` i `GET /api/links` — zweryfikowane powiązania, wymagają Bearer secret.
+- `GET /api/link?discord_id=ID` i stronicowane `GET /api/links?limit=100&cursor=...` — zweryfikowane powiązania, wymagają Bearer secret. Synchronizator ról pobiera wszystkie strony.
 
 ## Ważne ograniczenia
 - Kick webhooki informują o nowych subskrypcjach, odnowieniach i prezentach. Przy prezentach korzystamy z `giftees` i wspólnego `expires_at` z payloadu; dokumentacja Kick odnotowywała zgłoszenia nieprawidłowych dat wygaśnięcia w niektórych webhookach, dlatego warto zweryfikować je na rzeczywistym koncie testowym. KV nie odtworzy automatycznie historii sprzed uruchomienia webhooków. Użytkownik może więc być aktywnym subskrybentem, ale nie być jeszcze znany lokalnej bazie. W takim przypadku API zwraca `unknown`, a bot nie zmienia jego roli.
 - Bot odbiera rolę tylko wtedy, gdy istnieje zapis subskrypcji z poprawną datą wygaśnięcia, która już minęła. Błąd API, brak rekordu lub niepoprawna data nie powodują odebrania roli.
 - W trybie KV webhook prezentów obsługuje maksymalnie 200 odbiorców na event (HTTP 413 powyżej limitu, bez częściowych zapisów); po przełączeniu na D1 limit wynosi 500.
 - Bot nie wykonuje automatycznego sprzątania ról osobom bez połączonego konta Kick. Takie role nie są zdejmowane tylko dlatego, że użytkownik nie ma powiązania OAuth.
-- Po wdrożeniu sprawdź testowym kontem, czy Kick wysyła webhooki do ustawionego adresu oraz czy odpowiedź rejestracji eventów jest sukcesem. Nie da się potwierdzić rzeczywistego działania integracji bez Twoich sekretów, konfiguracji Kick Developer i uprawnień serwera.
+- Po wdrożeniu sprawdź testowym kontem, czy Kick wysyła webhooki do ustawionego adresu oraz czy odpowiedź rejestracji eventów jest sukcesem. Gdy mapa ID subskrypcji nie istnieje, Worker ma ograniczony 12-godzinny bootstrap dla poprawnie podpisanych eventów przypiętego kanału; po rejestracji obowiązuje 12-godzinna tolerancja dla starych ID, a następnie ścisła allowlista. Rejestrację `POST /register-events` wykonuje administrator świadomie, nie automatycznie. Nie da się potwierdzić rzeczywistego działania integracji bez Twoich sekretów, konfiguracji Kick Developer i uprawnień serwera.
 - Nie commituj `.env`, tokenów OAuth ani sekretów. Jeśli wcześniejsze sekrety były publiczne, wygeneruj nowe.
 
 
