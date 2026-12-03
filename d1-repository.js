@@ -119,6 +119,21 @@ export function utworzRepozytoriumD1(db) {
             (broadcaster_id, discord_user_id, kick_user_id, kick_username, linked_at_ms, updated_at_ms)
           VALUES (?, ?, ?, ?, ?, ?)
         `).bind(kanal, discord, kick, nick, teraz, teraz),
+        db.prepare(`
+          UPDATE subscriptions
+          SET kick_user_id = ?
+          WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
+            AND kick_user_id IS NULL
+            AND EXISTS (
+              SELECT 1 FROM account_links
+              WHERE broadcaster_id = ? AND discord_user_id = ?
+                AND kick_user_id = ? AND kick_username = ? COLLATE NOCASE
+            )
+            AND (
+              SELECT COUNT(DISTINCT kick_user_id) FROM account_links
+              WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
+            ) = 1
+        `).bind(kick, kanal, nick, kanal, discord, kick, nick, kanal, nick),
         przygotujAudyt(db, {
           broadcasterId: kanal, actorType: actorId ? 'admin' : 'discord_user',
           actorId: actorId || discord, action: 'account.linked',
