@@ -14,7 +14,7 @@ Projekt ma dwie osobne części: `KickSubChecker.cjs` to bot Discord (Node.js), 
 2. **Przy kontynuowaniu istniejącej instalacji zachowaj obecny namespace `SUBS_KV` z `wrangler.toml`.** Sprawdź jego istnienie przez `npx wrangler kv namespace list`; nie twórz nowego namespace i nie podmieniaj ID, bo odetniesz Workera od istniejących subskrypcji, tokenów OAuth i stanu webhooków.
 3. Tylko przy zupełnie nowej instalacji utwórz namespace poleceniem `npx wrangler kv namespace create SUBS_KV` i wpisz otrzymane ID do `wrangler.toml`.
 4. Utwórz aplikację na https://dev.kick.com. W jej ustawieniach ustaw Redirect URI dokładnie na `https://TWOJ-WORKER.workers.dev/callback`.
-5. Ustaw `REDIRECT_URI` w `wrangler.toml` na ten sam adres i zastąp nazwę Workera/host w konfiguracji.
+5. Ustaw `REDIRECT_URI` w `wrangler.toml` na ten sam adres i zastąp nazwę Workera/host w konfiguracji. Produkcyjny kanał tej instalacji jest przypięty przez `KICK_BROADCASTER_ID = "78095619"` (`ljaylive`). Nie usuwaj tej zmiennej ani nie zastępuj jej ID testowego kanału; zmiana kanału wymaga osobnej procedury.
 6. Ustaw sekrety. `BOT_API_SECRET` musi być długim losowym sekretem, identycznym w Workerze i w `.env` bota. `ADMIN_API_SECRET` musi być innym, niezależnym sekretem i nie może trafić do konfiguracji bota:
 
    ```bash
