@@ -359,7 +359,7 @@ test('zdarzenie z równym terminem wygaśnięcia nie nadpisuje metadanych subskr
 });
 
 
-test('blokada migracji jest przypisana do kanału i ma wygasający lease', async () => {
+test('blokada migracji używa zegara D1 i ma wygasający lease', async () => {
   const db = utworzFakeD1({ zmiany: 1 });
   const repo = utworzRepozytoriumD1(db);
   const token = 'abcdefghijklmnopqrstuvwx123456';
@@ -368,14 +368,15 @@ test('blokada migracji jest przypisana do kanału i ma wygasający lease', async
   }), true);
   const sql = db.wywolania[0].sql;
   assert.match(sql, /ON CONFLICT\(broadcaster_id\) DO UPDATE/);
-  assert.match(sql, /lease_expires_at_ms <= \?/);
+  assert.match(sql, /lease_expires_at_ms <= CAST\(\(julianday\('now'\)/);
   assert.match(sql, /status != 'completed'/);
   assert.deepEqual(db.wywolania[0].args, [
-    '12345', token, 1_060_000, 1_000_000, 1_000_000, 1_000_000, token,
+    '12345', token, 60_000, 1_000_000, 1_000_000, token,
   ]);
 });
 
-test('checkpoint wymaga aktualnego tokena lease i zapisuje kursor oraz liczniki', async () => {
+
+test('checkpoint odnawia lease zegarem D1 i zapisuje kursor oraz liczniki', async () => {
   const db = utworzFakeD1({ zmiany: 1 });
   const repo = utworzRepozytoriumD1(db);
   const token = 'abcdefghijklmnopqrstuvwx123456';
@@ -384,22 +385,25 @@ test('checkpoint wymaga aktualnego tokena lease i zapisuje kursor oraz liczniki'
     cursor: 'kv-cursor-1', counts: { links_imported: 12 }, teraz: 2_000_000,
   }), true);
   assert.match(db.wywolania[0].sql, /lease_token = \?/);
-  assert.match(db.wywolania[0].sql, /lease_expires_at_ms > \?/);
+  assert.match(db.wywolania[0].sql, /lease_expires_at_ms > CAST\(\(julianday\('now'\)/);
   assert.deepEqual(db.wywolania[0].args, [
     'subscriptions', 'kv-cursor-1', '{"links_imported":12}',
-    2_060_000, 2_000_000, '12345', token, 2_000_000,
+    60_000, '12345', token,
   ]);
 });
 
-test('migracja nie może zostać zakończona bez ważnego lease', async () => {
+
+test('migracja nie może zostać zakończona po wygaśnięciu lease według zegara D1', async () => {
   const db = utworzFakeD1({ zmiany: 0 });
   const repo = utworzRepozytoriumD1(db);
   assert.equal(await repo.zakonczMigracje({
     broadcasterId: '12345', leaseToken: 'abcdefghijklmnopqrstuvwx123456', teraz: 3_000_000,
   }), false);
   assert.match(db.wywolania[0].sql, /status = 'running'/);
-  assert.match(db.wywolania[0].sql, /lease_expires_at_ms > \?/);
+  assert.match(db.wywolania[0].sql, /lease_expires_at_ms > CAST\(\(julianday\('now'\)/);
+  assert.deepEqual(db.wywolania[0].args, ['12345', 'abcdefghijklmnopqrstuvwx123456']);
 });
+
 
 test('checkpoint odrzuca niepoprawny etap i kursor przed SQL', async () => {
   const db = utworzFakeD1();
@@ -416,12 +420,13 @@ test('checkpoint odrzuca niepoprawny etap i kursor przed SQL', async () => {
 });
 
 
-test('import powiązania z KV używa markera idempotencji i nie tworzy audytu przy ponowieniu', async () => {
+test('import powiązania z KV zachowuje linked_at i rozróżnia konflikt od utraty lease', async () => {
   const db = utworzFakeD1({ pierwszy: { imported: 1 } });
   const repo = utworzRepozytoriumD1(db);
   const nowy = await repo.importujPowiazanieMigracja({
     broadcasterId: '12345', sourceKey: 'link:discord:23456789012345678',
     discordUserId: '23456789012345678', kickUserId: '34567', kickUsername: 'Nick',
+    linkedAtMs: 900_000,
     leaseToken: 'abcdefghijklmnopqrstuvwx123456',
   });
   assert.equal(nowy, true);
@@ -430,23 +435,33 @@ test('import powiązania z KV używa markera idempotencji i nie tworzy audytu pr
   assert.equal(batch.polecenia.length, 4);
   assert.match(batch.polecenia[0].sql, /INSERT INTO account_links/);
   assert.match(batch.polecenia[0].sql, /FROM migration_runs/);
-  assert.match(batch.polecenia[0].sql, /lease_token = \\?/);
+  assert.match(batch.polecenia[0].sql, /lease_token = \?/);
   assert.match(batch.polecenia[0].sql, /lease_expires_at_ms >/);
   assert.match(batch.polecenia[0].sql, /ON CONFLICT DO NOTHING/);
+  assert.equal(batch.polecenia[0].args[4], 900_000);
   assert.match(batch.polecenia[1].sql, /UPDATE account_links SET kick_user_id/);
   assert.match(batch.polecenia[1].sql, /NOT EXISTS/);
   assert.match(batch.polecenia[1].sql, /other.kick_user_id/);
   assert.match(batch.polecenia[2].sql, /INSERT OR IGNORE INTO migration_items/);
   assert.match(batch.polecenia[2].sql, /WHERE EXISTS/);
   assert.match(batch.polecenia[2].sql, /FROM migration_runs/);
-  assert.match(batch.polecenia[3].sql, /CASE WHEN EXISTS/);
+  assert.match(batch.polecenia[3].sql, /COALESCE\(/);
   assert.match(batch.polecenia[3].sql, /JOIN account_links/);
   assert.match(batch.polecenia[3].sql, /ELSE -1 END AS imported/);
   assert.equal(db.wywolania.length, 1, 'Odczyt markera musi być częścią tego samego batcha.');
   assert.doesNotMatch(batch.polecenia.map(x => x.sql).join(' '), /audit_log/);
+
+  const conflictDb = utworzFakeD1({ pierwszy: { imported: 0 } });
+  const conflictRepo = utworzRepozytoriumD1(conflictDb);
+  assert.equal(await conflictRepo.importujPowiazanieMigracja({
+    broadcasterId: '12345', sourceKey: 'link:discord:23456789012345678',
+    discordUserId: '23456789012345678', kickUserId: '34567', kickUsername: 'Nick',
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+  }), false, 'Konflikt unikalności nie może być zgłaszany jako utrata lease.');
 });
 
-test('import subskrypcji z KV zapisuje marker i rekord w jednej paczce', async () => {
+
+test('import subskrypcji z KV zapisuje rekord przed markerem i weryfikuje oba', async () => {
   const db = utworzFakeD1({ pierwszy: { imported: 1 } });
   const repo = utworzRepozytoriumD1(db);
   const nowa = await repo.importujSubskrypcjeMigracja({
@@ -459,16 +474,18 @@ test('import subskrypcji z KV zapisuje marker i rekord w jednej paczce', async (
   const batch = db.wywolania[0];
   assert.equal(batch.typ, 'batch');
   assert.equal(batch.polecenia.length, 3);
-  assert.match(batch.polecenia[0].sql, /INSERT OR IGNORE INTO migration_items/);
-  assert.match(batch.polecenia[0].sql, /FROM migration_runs/);
-  assert.match(batch.polecenia[1].sql, /INSERT INTO subscriptions/);
-  assert.match(batch.polecenia[1].sql, /lease_token = \\?/);
-  assert.match(batch.polecenia[1].sql, /lease_expires_at_ms >/);
-  assert.match(batch.polecenia[1].sql, /ON CONFLICT\(broadcaster_id, subscriber_key\) DO UPDATE/);
-  assert.match(batch.polecenia[2].sql, /SELECT CASE WHEN EXISTS/);
+  assert.match(batch.polecenia[0].sql, /INSERT INTO subscriptions/);
+  assert.match(batch.polecenia[0].sql, /lease_token = \?/);
+  assert.match(batch.polecenia[0].sql, /lease_expires_at_ms >/);
+  assert.match(batch.polecenia[0].sql, /ON CONFLICT\(broadcaster_id, subscriber_key\) DO UPDATE/);
+  assert.match(batch.polecenia[1].sql, /INSERT OR IGNORE INTO migration_items/);
+  assert.match(batch.polecenia[1].sql, /FROM subscriptions/);
+  assert.match(batch.polecenia[1].sql, /FROM migration_runs/);
+  assert.match(batch.polecenia[2].sql, /JOIN subscriptions AS sub/);
   assert.match(batch.polecenia[2].sql, /ELSE -1 END AS imported/);
   assert.equal(db.wywolania.length, 1, 'Odczyt markera musi być częścią tego samego batcha.');
 });
+
 
 test('import migracyjny normalizuje legacy source do wartości zgodnych z CHECK D1', async () => {
   const aliases = [
@@ -652,7 +669,7 @@ test('kanał jest przygotowywany i lease przejmowany atomowo', async () => {
   assert.equal(batch.polecenia.length, 2);
   assert.match(batch.polecenia[0].sql, /INSERT INTO channels/);
   assert.match(batch.polecenia[0].sql, /NOT EXISTS/);
-  assert.match(batch.polecenia[0].sql, /lease_expires_at_ms > \?/);
+  assert.match(batch.polecenia[0].sql, /lease_expires_at_ms > CAST\\(\\(julianday\\('now'\\)/);
   assert.match(batch.polecenia[1].sql, /INSERT INTO migration_runs/);
   assert.match(batch.polecenia[1].sql, /lease_token = \?/);
 });
@@ -694,7 +711,7 @@ test('webhook nie cofa nicku ani źródła po starszym evencie', async () => {
   assert.match(sql, /THEN excluded\.source ELSE subscriptions\.source/);
 });
 
-test('zweryfikowane powiązanie uzupełnia ID historycznej subskrypcji po nicku', async () => {
+test('zweryfikowane powiązanie uzupełnia ID tylko przy dokładnym zgodnym linku', async () => {
   const db = utworzFakeD1();
   const repo = utworzRepozytoriumD1(db);
   await repo.uzupelnijIdSubskrypcjiPoNicku({
@@ -705,8 +722,9 @@ test('zweryfikowane powiązanie uzupełnia ID historycznej subskrypcji po nicku'
   const call = db.wywolania.find((x) => x.typ === 'run');
   assert.match(call.sql, /UPDATE subscriptions/);
   assert.match(call.sql, /kick_user_id IS NULL/);
-  assert.ok(call.sql.includes('COUNT(DISTINCT kick_user_id)'));
-  assert.deepEqual(call.args, ['34567', '12345', 'OldName', '12345', 'OldName']);
+  assert.match(call.sql, /EXISTS \(\s*SELECT 1 FROM account_links/);
+  assert.match(call.sql, /COUNT\(DISTINCT kick_user_id\)/);
+  assert.deepEqual(call.args, ['34567', '12345', 'OldName', '12345', '34567', 'OldName', '12345', 'OldName']);
 });
 
 
