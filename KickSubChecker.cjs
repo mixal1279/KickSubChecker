@@ -9,7 +9,7 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
-const { resolveSubscriptionStatus, decideRoleAction, isSameLinkedAccount, isUnknownGuildMemberError } = require('./role-sync.cjs');
+const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError } = require('./role-sync.cjs');
 const { CommandCooldowns } = require('./command-cooldowns.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
@@ -155,16 +155,16 @@ async function syncRoles(logFn = console.log) {
             logFn(`Pominięto zmianę roli dla ${username}: konto Kick zostało zmienione lub odłączone podczas synchronizacji.`);
             continue;
           }
+          // The first subscription response can become stale while the link is revalidated.
+          // Re-read before either granting or revoking a Discord role.
+          const latestStatus = resolveSubscriptionStatus(await checkSub(username, kickUserId || null));
+          if (!isStatusStillCurrent(action, latestStatus)) {
+            logFn(`Pominięto zmianę roli dla ${username}: status subskrypcji zmienił się lub jest nieznany.`);
+            continue;
+          }
           if (action === 'add') {
             await member.roles.add(role, 'Aktywna subskrypcja Kick'); stats.added++;
           } else {
-            // The first status read may become stale while the link is revalidated.
-            // Re-read subscription state immediately before revoking the role.
-            const latestStatus = resolveSubscriptionStatus(await checkSub(username, kickUserId || null));
-            if (latestStatus !== 'inactive') {
-              logFn(`Pominięto zdjęcie roli dla ${username}: status subskrypcji zmienił się lub jest nieznany.`);
-              continue;
-            }
             await member.roles.remove(role, 'Potwierdzony brak aktywnej subskrypcji Kick'); stats.removed++;
           }
         } else if (status === 'unknown') {
