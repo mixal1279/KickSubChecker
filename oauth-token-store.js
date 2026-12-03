@@ -261,7 +261,11 @@ export class OAuthTokenStore extends DurableObject {
       ).toArray()[0];
       if (!wpis || wpis.typ !== typ) return null;
       if (wpis.wygasa_at <= teraz) {
-        this.sql.exec('DELETE FROM oauth_tokens WHERE token = ?', token);
+        // Nie pozwalamy rozpocząć nowej wymiany po TTL, ale aktywna
+        // rezerwacja należy do callbacka, który rozpoczął się przed TTL.
+        if (wpis.rezerwacja_do == null || wpis.rezerwacja_do <= teraz) {
+          this.sql.exec('DELETE FROM oauth_tokens WHERE token = ?', token);
+        }
         return null;
       }
       if (wpis.rezerwacja_do != null && wpis.rezerwacja_do > teraz) return null;
