@@ -480,6 +480,7 @@ test('callback OAuth D1 mapuje konflikt unikalnego Kick User ID na HTTP 409', as
 
 test('callback KV zapisuje indeks po stabilnym Kick ID i blokuje duplikat mimo zmiany nicku', async () => {
   const env = utworzEnv();
+  env.kv.set('config:broadcaster_id', '123456789');
   const firstState = 'StateToken_123456789012346';
   const secondState = 'StateToken_123456789012347';
   await dodajState(env, { owner: false, discord_id: '123456789012345678', stateToken: firstState });
@@ -506,6 +507,7 @@ test('callback KV zapisuje indeks po stabilnym Kick ID i blokuje duplikat mimo z
 
 test('callback KV przy relinkowaniu usuwa poprzednie indeksy nicku i Kick ID', async () => {
   const env = utworzEnv();
+  env.kv.set('config:broadcaster_id', '123456789');
   const discordId = '123456789012345678';
   env.kv.set(`link:discord:${discordId}`, JSON.stringify({
     discord_id: discordId, username: 'OldNick', kick_user_id: '111222333',
@@ -532,6 +534,7 @@ test('callback KV przy relinkowaniu usuwa poprzednie indeksy nicku i Kick ID', a
 
 test('callback KV zachowawczo blokuje kolizję nicku z legacy rekordem bez Kick ID', async () => {
   const env = utworzEnv();
+  env.kv.set('config:broadcaster_id', '123456789');
   env.kv.set('link:kick:legacyname', JSON.stringify({
     discord_id: '123456789012345679', username: 'LegacyName',
   }));
