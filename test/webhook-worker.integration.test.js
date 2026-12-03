@@ -1,7 +1,7 @@
 import './setup.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker from '../index.js';
+import worker, { fetchKickPublicKey } from '../index.js';
 
 const cryptoApi = globalThis.crypto;
 const klucz = await cryptoApi.subtle.generateKey({
@@ -29,8 +29,10 @@ async function sprawdzDuplikat(env, opcje = {}) {
 
 function utworzEnv({ subscriptionLockBusy = false } = {}) {
   let subscriptionLock = subscriptionLockBusy ? 'held-by-oauth-backfill' : null;
+  let publicKeyLock = null;
   const dane = new Map([
     ['kick:public_key', pem],
+    ['kick:public_key:refresh_cooldown', '1'],
     ['config:broadcaster_id', broadcasterId],
     ['kick:webhook:subscription_ids', JSON.stringify(identyfikatory)],
   ]);
@@ -41,6 +43,21 @@ function utworzEnv({ subscriptionLockBusy = false } = {}) {
     KICK_BROADCASTER_ID: broadcasterId,
     OAUTH_TOKENS: {
       getByName(nazwa) {
+        if (nazwa === 'kick-public-key') {
+          return {
+            async zarezerwujBlokade(name, _czasRezerwacji) {
+              assert.equal(name, 'public-key');
+              if (publicKeyLock) return null;
+              publicKeyLock = cryptoApi.randomUUID();
+              return publicKeyLock;
+            },
+            async zwolnijBlokade(name, lockId) {
+              if (name !== 'public-key' || publicKeyLock !== lockId) return false;
+              publicKeyLock = null;
+              return true;
+            },
+          };
+        }
         if (nazwa === `webhook-${broadcasterId}`) {
           return {
             async zarezerwujBlokade(nazwa, _czasRezerwacji) {
@@ -196,7 +213,7 @@ test('odnawia lease KV przed zapisem subskrypcji', async () => {
     eventId: '01TESTLEASEHEARTBEAT000000001',
   }), env);
   assert.equal(response.status, 200);
-  assert.equal(renewals, 1);
+  assert.equal(renewals, 0, 'Mały event nie wymaga odnowienia lease w pętli.');
   assert.ok(env.zapisy.some((entry) => entry.klucz === 'sub:testsubscriber'));
 });
 
@@ -215,6 +232,160 @@ test('nie zapisuje subskrypcji po utracie lease KV', async () => {
   }), env);
   assert.equal(response.status, 500);
   assert.equal(env.zapisy.length, 0);
+});
+
+test('współbieżne odświeżanie klucza publicznego Kick wykonuje tylko jeden fetch', async () => {
+  const newKey = await cryptoApi.subtle.generateKey({
+    name: 'RSASSA-PKCS1-v1_5',
+    modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]),
+    hash: 'SHA-256',
+  }, true, ['sign', 'verify']);
+  const newSpki = new Uint8Array(await cryptoApi.subtle.exportKey('spki', newKey.publicKey));
+  const newPem = `-----BEGIN PUBLIC KEY-----\n${Buffer.from(newSpki).toString('base64').match(/.{1,64}/g).join('\n')}\n-----END PUBLIC KEY-----`;
+  const values = new Map([['kick:public_key', pem]]);
+  let lock = null;
+  let fetches = 0;
+  const env = {
+    SUBS_KV: {
+      async get(key) { return values.get(key) ?? null; },
+      async put(key, value) { values.set(key, value); },
+      async delete(key) { values.delete(key); },
+    },
+    OAUTH_TOKENS: {
+      getByName(name) {
+        assert.equal(name, 'kick-public-key');
+        return {
+          async zarezerwujBlokade(lockName) {
+            assert.equal(lockName, 'public-key');
+            if (lock) return null;
+            lock = cryptoApi.randomUUID();
+            return lock;
+          },
+          async zwolnijBlokade(lockName, lockId) {
+            if (lockName !== 'public-key' || lock !== lockId) return false;
+            lock = null;
+            return true;
+          },
+        };
+      },
+    },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.equal(String(url), 'https://api.kick.com/public/v1/public-key');
+    fetches++;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return new Response(JSON.stringify({ public_key: newPem }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  try {
+    const [first, second] = await Promise.all([
+      fetchKickPublicKey(env, { forceRefresh: true }),
+      fetchKickPublicKey(env, { forceRefresh: true }),
+    ]);
+    assert.equal(first, newPem);
+    assert.equal(second, newPem);
+    assert.equal(fetches, 1);
+    assert.equal(values.get('kick:public_key:refresh_cooldown'), '1');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('webhook bez mapy subskrypcji przechodzi bootstrap tylko dla podpisanego przypiętego kanału', async () => {
+  const env = utworzEnv();
+  await env.SUBS_KV.delete('kick:webhook:subscription_ids');
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventId: '01TESTBOOTSTRAPMAP000000000001',
+  }), env);
+  assert.equal(response.status, 200);
+  assert.ok(await env.SUBS_KV.get('sub:testsubscriber', 'json'));
+});
+
+test('KV gift renewuje lease blokowo, a nie dla każdego odbiorcy', async () => {
+  const env = utworzEnv();
+  let renewals = 0;
+  const original = env.OAUTH_TOKENS.getByName;
+  env.OAUTH_TOKENS.getByName = (name) => {
+    const store = original(name);
+    if (name === `webhook-${broadcasterId}`) {
+      const renew = store.odnówWebhookKV;
+      store.odnówWebhookKV = async (args) => { renewals++; return renew(args); };
+    }
+    return store;
+  };
+  const giftees = Array.from({ length: 16 }, (_, index) => ({
+    user_id: String(987655000 + index),
+    username: `GiftRecipient${index}`,
+  }));
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventType: 'channel.subscription.gifts',
+    subscription: identyfikatory['channel.subscription.gifts'],
+    eventId: '01TESTGIFTHEARTBEAT0000000001',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      giftees,
+      expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+    },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal(renewals, 1);
+});
+
+test('ponowne użycie nicku Kick nie przenosi starego entitlement na nowe ID', async () => {
+  const env = utworzEnv();
+  const oldExpiry = new Date(Date.now() + 90 * 86400_000).toISOString();
+  const newExpiry = new Date(Date.now() + 10 * 86400_000).toISOString();
+  const oldRecord = {
+    user_id: '987654321', username: 'ReusedNick',
+    expires_at: oldExpiry, source: 'channel.subscription.renewal',
+    updated_at: new Date().toISOString(),
+  };
+  await env.SUBS_KV.put('sub:reusednick', JSON.stringify(oldRecord));
+  await env.SUBS_KV.put('sub:user_id:987654321', JSON.stringify(oldRecord));
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventId: '01TESTNICKREUSE00000000000001',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      subscriber: { user_id: '987654322', username: 'ReusedNick' },
+      expires_at: newExpiry,
+    },
+  }), env);
+  assert.equal(response.status, 200);
+  const oldAfter = await env.SUBS_KV.get('sub:reusednick', 'json');
+  const oldIndex = await env.SUBS_KV.get('sub:user_id:987654321', 'json');
+  const newIndex = await env.SUBS_KV.get('sub:user_id:987654322', 'json');
+  assert.equal(oldAfter.user_id, '987654321');
+  assert.equal(oldAfter.expires_at, oldExpiry);
+  assert.equal(oldIndex.expires_at, oldExpiry);
+  assert.equal(newIndex.user_id, '987654322');
+  assert.equal(newIndex.expires_at, newExpiry);
+});
+
+test('webhook bez ID nie przedłuża rekordu przypisanego do stabilnego Kick ID', async () => {
+  const env = utworzEnv();
+  const oldExpiry = new Date(Date.now() + 20 * 86400_000).toISOString();
+  const newerExpiry = new Date(Date.now() + 80 * 86400_000).toISOString();
+  const oldRecord = {
+    user_id: '987654321', username: 'NoIdNick',
+    expires_at: oldExpiry, source: 'channel.subscription.new',
+    updated_at: new Date().toISOString(),
+  };
+  await env.SUBS_KV.put('sub:noidnick', JSON.stringify(oldRecord));
+  await env.SUBS_KV.put('sub:user_id:987654321', JSON.stringify(oldRecord));
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventId: '01TESTNOIDEXTEND00000000000001',
+    payload: {
+      broadcaster: { user_id: broadcasterId, username: 'testchannel' },
+      subscriber: { user_id: null, username: 'NoIdNick' },
+      expires_at: newerExpiry,
+    },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await env.SUBS_KV.get('sub:noidnick', 'json')).expires_at, oldExpiry);
+  assert.equal((await env.SUBS_KV.get('sub:user_id:987654321', 'json')).expires_at, oldExpiry);
 });
 
 test('przetwarza poprawnie podpisany event dla zarejestrowanej subskrypcji kanału', async () => {
