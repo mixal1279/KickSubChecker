@@ -975,6 +975,9 @@ async function handleApi(request, env) {
     ? await adminBearerAuthorized(request, env)
     : await bearerAuthorized(request, env);
   if (!autoryzowany) return json({ error: 'unauthorized' }, 401);
+  if (['/api/check', '/api/link', '/api/links'].includes(url.pathname) && request.method !== 'GET') {
+    return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+  }
   if (url.pathname === '/api/check') {
     const username = (url.searchParams.get('username') || '').replace(/^@/, '').trim();
     const userId = (url.searchParams.get('user_id') || '').trim();
@@ -1018,9 +1021,25 @@ async function handleApi(request, env) {
   if (url.pathname === '/api/link/start') {
     if (zapisyZamrozone(env)) return json({ error: 'migration_write_freeze' }, 503, { 'Retry-After': '120' });
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
-    let body; try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
-    const discordId = String(body.discord_id || '');
-    if (!/^\d{17,20}$/.test(discordId)) return json({ error: 'invalid_discord_id' }, 400);
+    const contentType = request.headers.get('Content-Type') || '';
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(contentType)) {
+      return json({ error: 'content_type_must_be_json' }, 415);
+    }
+    let rawBody;
+    try { rawBody = await odczytajBodyZLimitem(request, 1024); } catch {
+      return json({ error: 'invalid_request_body' }, 400);
+    }
+    if (rawBody === null) return json({ error: 'payload_too_large' }, 413);
+    let body;
+    try { body = JSON.parse(rawBody); } catch { return json({ error: 'invalid_json' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((key) => key !== 'discord_id')) {
+      return json({ error: 'invalid_request_body' }, 400);
+    }
+    if (typeof body.discord_id !== 'string' || !/^\d{17,20}$/.test(body.discord_id)) {
+      return json({ error: 'invalid_discord_id' }, 400);
+    }
+    const discordId = body.discord_id;
     const linkToken = randomString(32);
     await zapiszTokenJednorazowy(env, linkToken, 'link-start', { discord_id: discordId, created_at: Date.now() });
     return json({ url: `${url.origin}/authorize?${new URLSearchParams({ link_token: linkToken })}` });
