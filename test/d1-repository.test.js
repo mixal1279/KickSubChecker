@@ -501,7 +501,7 @@ test('import subskrypcji z KV zapisuje rekord przed markerem i weryfikuje oba', 
   assert.equal(nowa, true);
   const batch = db.wywolania[0];
   assert.equal(batch.typ, 'batch');
-  assert.equal(batch.polecenia.length, 3);
+  assert.equal(batch.polecenia.length, 4);
   assert.match(batch.polecenia[0].sql, /INSERT INTO subscriptions/);
   assert.match(batch.polecenia[0].sql, /lease_token = \?/);
   assert.match(batch.polecenia[0].sql, /lease_expires_at_ms >/);
@@ -509,8 +509,10 @@ test('import subskrypcji z KV zapisuje rekord przed markerem i weryfikuje oba', 
   assert.match(batch.polecenia[1].sql, /INSERT OR IGNORE INTO migration_items/);
   assert.match(batch.polecenia[1].sql, /FROM subscriptions/);
   assert.match(batch.polecenia[1].sql, /FROM migration_runs/);
-  assert.match(batch.polecenia[2].sql, /JOIN subscriptions AS sub/);
-  assert.match(batch.polecenia[2].sql, /ELSE -1 END AS imported/);
+  assert.match(batch.polecenia[2].sql, /__lease_lost__/);
+  assert.match(batch.polecenia[2].sql, /NOT EXISTS/);
+  assert.match(batch.polecenia[3].sql, /JOIN subscriptions AS sub/);
+  assert.match(batch.polecenia[3].sql, /ELSE -1 END AS imported/);
   assert.equal(db.wywolania.length, 1, 'Odczyt markera musi być częścią tego samego batcha.');
 });
 
