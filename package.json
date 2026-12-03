@@ -22,5 +22,8 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.8.5",
     "vitest": "4.1.12"
+  },
+  "overrides": {
+    "ws": "8.23.1"
   }
 }
