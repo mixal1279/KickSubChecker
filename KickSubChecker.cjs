@@ -66,16 +66,27 @@ const commands = [
 ].map(c => c.toJSON());
 
 async function workerRequest(route, options = {}) {
-  const base = process.env.WORKER_URL?.trim()?.replace(/\/+$/, '');
-  if (!base) throw new Error('Nie ustawiono WORKER_URL.');
-  if (!process.env.BOT_API_SECRET) throw new Error('Nie ustawiono BOT_API_SECRET.');
+  const configuredBase = process.env.WORKER_URL?.trim();
+  const botApiSecret = process.env.BOT_API_SECRET?.trim();
+  if (!configuredBase) throw new Error('Nie ustawiono WORKER_URL.');
+  if (!botApiSecret) throw new Error('Nie ustawiono BOT_API_SECRET.');
+  let parsedBase;
+  try {
+    parsedBase = new URL(configuredBase);
+  } catch {
+    throw new Error('WORKER_URL musi być poprawnym adresem HTTPS.');
+  }
+  if (parsedBase.protocol !== 'https:' || parsedBase.username || parsedBase.password || parsedBase.search || parsedBase.hash) {
+    throw new Error('WORKER_URL musi używać HTTPS i nie może zawierać danych logowania, query ani fragmentu URL.');
+  }
+  const base = parsedBase.toString().replace(/\/+$/, '');
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12_000);
   try {
     const response = await fetch(`${base}${route}`, {
       ...options,
       signal: controller.signal,
-      headers: { Authorization: `Bearer ${process.env.BOT_API_SECRET}`, ...(options.headers || {}) },
+      headers: { Authorization: `Bearer ${botApiSecret}`, ...(options.headers || {}) },
     });
     const text = await response.text();
     let body;
