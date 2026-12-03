@@ -1,0 +1,166 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createRoleSyncRunner } = require('../role-sync-runner.cjs');
+
+function makeHarness({
+  links = [{ discord_id: '12345678901234567', username: 'viewer', kick_user_id: '98765' }],
+  statuses = [{ status: 'active' }, { status: 'active' }],
+  initialRoles = [],
+  workerFailure = null,
+  memberFailure = null,
+  currentLink = null,
+} = {}) {
+  const roleSet = new Set(initialRoles);
+  const calls = { checks: 0, worker: [], memberFetches: 0, adds: 0, removes: 0 };
+  const role = { id: 'subscriber-role', name: 'Subscriber', managed: false, position: 2 };
+  const member = {
+    roles: {
+      cache: { has: (id) => roleSet.has(id) },
+      add: async () => { calls.adds++; roleSet.add(role.id); },
+      remove: async () => { calls.removes++; roleSet.delete(role.id); },
+    },
+  };
+  const guild = {
+    roles: { fetch: async () => role },
+    members: {
+      fetchMe: async () => ({
+        permissions: { has: () => true },
+        roles: { highest: { position: 10, name: 'Bot' } },
+      }),
+      fetch: async () => {
+        calls.memberFetches++;
+        if (memberFailure) throw memberFailure;
+        return member;
+      },
+    },
+  };
+  const client = { guilds: { fetch: async () => guild } };
+  const workerRequest = async (route) => {
+    calls.worker.push(route);
+    if (route === '/api/links') return { links };
+    if (route.startsWith('/api/link?discord_id=')) {
+      return currentLink || links.find((item) => item.discord_id === decodeURIComponent(route.split('=')[1])) || null;
+    }
+    throw new Error(`Unexpected Worker route: ${route}`);
+  };
+  const checkSub = async () => {
+    const current = statuses[Math.min(calls.checks, statuses.length - 1)];
+    calls.checks++;
+    if (workerFailure && calls.checks === 1) throw workerFailure;
+    if (current instanceof Error) throw current;
+    return current;
+  };
+  const run = createRoleSyncRunner({
+    client,
+    loadConfig: () => ({ guildId: 'guild-1', roleId: role.id }),
+    workerRequest,
+    checkSub,
+    manageRolesPermission: 32,
+  });
+  return { run, calls, roleSet };
+}
+
+test('orkiestracja nadaje rolę po aktywnym statusie i ponownym potwierdzeniu konta', async () => {
+  const h = makeHarness();
+  const stats = await h.run(() => {});
+  assert.deepEqual(stats, { checked: 1, added: 1, removed: 0, errors: 0 });
+  assert.equal(h.roleSet.has('subscriber-role'), true);
+  assert.equal(h.calls.checks, 2);
+  assert.ok(h.calls.worker.some((route) => route === '/api/link?discord_id=12345678901234567'));
+});
+
+test('orkiestracja nie odbiera roli przy nieznanym statusie', async () => {
+  const h = makeHarness({ initialRoles: ['subscriber-role'], statuses: [{ status: 'unknown' }] });
+  const stats = await h.run(() => {});
+  assert.deepEqual(stats, { checked: 1, added: 0, removed: 0, errors: 0 });
+  assert.equal(h.calls.removes, 0);
+  assert.equal(h.roleSet.has('subscriber-role'), true);
+});
+
+test('zmiana konta Kick przed mutacją blokuje nadanie roli', async () => {
+  const h = makeHarness({
+    currentLink: { discord_id: '12345678901234567', username: 'viewer', kick_user_id: '11111' },
+  });
+  const stats = await h.run(() => {});
+  assert.equal(stats.added, 0);
+  assert.equal(h.calls.adds, 0);
+  assert.equal(h.roleSet.has('subscriber-role'), false);
+});
+
+test('status, który zmienił się przed mutacją, blokuje nadanie roli', async () => {
+  const h = makeHarness({ statuses: [{ status: 'active' }, { status: 'inactive' }] });
+  const stats = await h.run(() => {});
+  assert.equal(stats.added, 0);
+  assert.equal(h.calls.adds, 0);
+  assert.equal(h.roleSet.has('subscriber-role'), false);
+});
+
+test('przejściowa awaria Workera zatrzymuje cały cykl bez prób kolejnych kont', async () => {
+  const h = makeHarness({
+    links: [
+      { discord_id: '12345678901234567', username: 'first', kick_user_id: '1' },
+      { discord_id: '22345678901234567', username: 'second', kick_user_id: '2' },
+    ],
+    workerFailure: Object.assign(new Error('Worker unavailable'), { status: 503 }),
+  });
+  const stats = await h.run(() => {});
+  assert.equal(stats.errors, 1);
+  assert.equal(stats.checked, 1);
+  assert.equal(h.calls.checks, 1);
+  assert.equal(h.calls.adds, 0);
+  assert.equal(h.calls.removes, 0);
+});
+
+test('awaria Workera nie jest ukrywana przez równoczesny Unknown Member Discorda', async () => {
+  const h = makeHarness({
+    memberFailure: Object.assign(new Error('Unknown Member'), { code: 10007 }),
+    workerFailure: Object.assign(new Error('Worker unavailable'), { status: 503 }),
+  });
+  const logs = [];
+  const stats = await h.run((line) => logs.push(line));
+  assert.equal(stats.errors, 1);
+  assert.equal(h.calls.checks, 1);
+  assert.ok(logs.some((line) => line.includes('Cloudflare Worker jest chwilowo niedostępny')));
+});
+
+test('brak uprawnienia Manage Roles przerywa cykl przed pobraniem listy kont', async () => {
+  const h = makeHarness();
+  // Zależność wstrzyknięta przez client mock zostaje ograniczona bez dotykania Discorda.
+  const original = h.run;
+  assert.equal(typeof original, 'function');
+  const blocked = createRoleSyncRunner({
+    client: { guilds: { fetch: async () => ({
+      roles: { fetch: async () => ({ id: 'subscriber-role', name: 'Subscriber', managed: false, position: 2 }) },
+      members: { fetchMe: async () => ({ permissions: { has: () => false }, roles: { highest: { position: 10, name: 'Bot' } } }) },
+    }) } },
+    loadConfig: () => ({ guildId: 'guild-1', roleId: 'subscriber-role' }),
+    workerRequest: async () => { throw new Error('Nie powinno zostać wywołane'); },
+    checkSub: async () => { throw new Error('Nie powinno zostać wywołane'); },
+    manageRolesPermission: 32,
+  });
+  const stats = await blocked(() => {});
+  assert.equal(stats.errors, 1);
+  assert.equal(stats.checked, 0);
+});
+
+test('równoległe wywołanie synchronizacji jest pomijane', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const h = makeHarness();
+  const original = h.run;
+  const delayed = createRoleSyncRunner({
+    client: { guilds: { fetch: async () => { await gate; return { roles: { fetch: async () => ({ id: 'subscriber-role', name: 'Subscriber', managed: false, position: 2 }) }, members: { fetchMe: async () => ({ permissions: { has: () => true }, roles: { highest: { position: 10, name: 'Bot' } } }), fetch: async () => ({ roles: { cache: { has: () => false }, add: async () => {}, remove: async () => {} } }) }; } } } },
+    loadConfig: () => ({ guildId: 'guild-1', roleId: 'subscriber-role' }),
+    workerRequest: async () => ({ links: [] }),
+    checkSub: async () => ({ status: 'active' }),
+    manageRolesPermission: 32,
+  });
+  const first = delayed(() => {});
+  const second = await delayed(() => {});
+  assert.equal(second.skipped, true);
+  release();
+  await first;
+  assert.equal(typeof original, 'function');
+});
