@@ -11,6 +11,7 @@ function makeHarness({
   workerFailure = null,
   memberFailure = null,
   currentLink = null,
+  linkPages = null,
 } = {}) {
   const roleSet = new Set(initialRoles);
   const calls = { checks: 0, worker: [], memberFetches: 0, adds: 0, removes: 0 };
@@ -39,7 +40,12 @@ function makeHarness({
   const client = { guilds: { fetch: async () => guild } };
   const workerRequest = async (route) => {
     calls.worker.push(route);
-    if (route === '/api/links') return { links };
+    if (route.startsWith('/api/links')) {
+      const url = new URL(route, 'https://worker.test');
+      const cursor = url.searchParams.get('cursor') || '';
+      if (linkPages) return linkPages[cursor] || { links: [], next_cursor: null };
+      return { links, next_cursor: null };
+    }
     if (route.startsWith('/api/link?discord_id=')) {
       if (typeof currentLink === 'function') return currentLink(calls.checks);
       return currentLink || links.find((item) => item.discord_id === decodeURIComponent(route.split('=')[1])) || null;
@@ -62,6 +68,25 @@ function makeHarness({
   });
   return { run, calls, roleSet };
 }
+
+test('synchronizacja pobiera wszystkie strony powiązań bez pomijania kont', async () => {
+  const first = [
+    { discord_id: '12345678901234567', username: 'first', kick_user_id: '1' },
+  ];
+  const second = [
+    { discord_id: '22345678901234567', username: 'second', kick_user_id: '2' },
+  ];
+  const h = makeHarness({
+    linkPages: {
+      '': { links: first, next_cursor: 'cursor-page-2' },
+      'cursor-page-2': { links: second, next_cursor: null },
+    },
+  });
+  const stats = await h.run(() => {});
+  assert.equal(stats.checked, 2);
+  assert.equal(h.calls.memberFetches, 2);
+  assert.equal(h.calls.worker.filter((route) => route.startsWith('/api/links')).length, 2);
+});
 
 test('orkiestracja nadaje rolę po aktywnym statusie i ponownym potwierdzeniu konta', async () => {
   const h = makeHarness();
