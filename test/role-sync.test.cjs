@@ -6,6 +6,7 @@ const {
   resolveSubscriptionStatus,
   decideRoleAction,
   isSameLinkedAccount,
+  isUnknownGuildMemberError,
 } = require('../role-sync.cjs');
 
 test('jawny status active nadaje rolę tylko gdy jej brakuje', () => {
@@ -77,4 +78,13 @@ test('pojawienie się tylko jednego Kick ID nie jest uznawane za to samo konto',
     { username: 'konto-a' },
     { username: 'konto-a', kick_user_id: '12345' },
   ), false);
+});
+
+
+test('brak członka na serwerze jest odróżniany od błędu API Discorda', () => {
+  assert.equal(isUnknownGuildMemberError({ code: 10007 }), true);
+  assert.equal(isUnknownGuildMemberError({ rawError: { code: 10007 } }), true);
+  assert.equal(isUnknownGuildMemberError({ code: 500 }), false);
+  assert.equal(isUnknownGuildMemberError({ status: 404 }), false);
+  assert.equal(isUnknownGuildMemberError(new Error('network timeout')), false);
 });
