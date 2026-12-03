@@ -2,6 +2,7 @@ import './setup.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, { fetchKickPublicKey } from '../index.js';
+import { createWebhookCoordinator } from './helpers/webhook-coordinator.js';
 
 const cryptoApi = globalThis.crypto;
 const klucz = await cryptoApi.subtle.generateKey({
@@ -28,8 +29,12 @@ async function sprawdzDuplikat(env, opcje = {}) {
 }
 
 function utworzEnv({ subscriptionLockBusy = false } = {}) {
-  let subscriptionLock = subscriptionLockBusy ? 'held-by-oauth-backfill' : null;
-  let publicKeyLock = null;
+  const coordinator = createWebhookCoordinator({
+    initialLocks: subscriptionLockBusy
+      ? { subscriptions: { token: 'held-by-oauth-backfill', expiresAt: Date.now() + 120_000 } }
+      : {},
+  });
+  const publicKeyCoordinator = createWebhookCoordinator();
   const dane = new Map([
     ['kick:public_key', pem],
     ['kick:public_key:refresh_cooldown', '1'],
@@ -37,76 +42,13 @@ function utworzEnv({ subscriptionLockBusy = false } = {}) {
     ['kick:webhook:subscription_ids', JSON.stringify(identyfikatory)],
   ]);
   const zapisy = [];
-  const webhooki = new Map();
   return {
     zapisy,
     KICK_BROADCASTER_ID: broadcasterId,
     OAUTH_TOKENS: {
       getByName(nazwa) {
-        if (nazwa === 'kick-public-key') {
-          return {
-            async zarezerwujBlokade(name, _czasRezerwacji) {
-              assert.equal(name, 'public-key');
-              if (publicKeyLock) return null;
-              publicKeyLock = cryptoApi.randomUUID();
-              return publicKeyLock;
-            },
-            async zwolnijBlokade(name, lockId) {
-              if (name !== 'public-key' || publicKeyLock !== lockId) return false;
-              publicKeyLock = null;
-              return true;
-            },
-          };
-        }
-        if (nazwa === `webhook-${broadcasterId}`) {
-          return {
-            async zarezerwujBlokade(nazwa, _czasRezerwacji) {
-              assert.equal(nazwa, 'subscriptions');
-              if (subscriptionLock) return null;
-              subscriptionLock = cryptoApi.randomUUID();
-              return subscriptionLock;
-            },
-            async odnówBlokade(nazwa, lockId, _czasRezerwacji) {
-              return nazwa === 'subscriptions' && subscriptionLock === lockId;
-            },
-            async zwolnijBlokade(nazwa, lockId) {
-              if (nazwa !== 'subscriptions' || subscriptionLock !== lockId) return false;
-              subscriptionLock = null;
-              return true;
-            },
-            async przejmijWebhookKV({ eventId, eventType }) {
-              const obecny = webhooki.get(eventId);
-              if (obecny?.eventType !== undefined && obecny.eventType !== eventType) {
-                throw new Error('ID webhooka użyte dla innego typu eventu');
-              }
-              if (obecny?.status === 'processed') return { status: 'processed' };
-              if (obecny?.status === 'processing') return { status: 'processing' };
-              const leaseToken = cryptoApi.randomUUID();
-              webhooki.set(eventId, { eventType, status: 'processing', leaseToken });
-              return { status: 'acquired', leaseToken };
-            },
-            async odnówWebhookKV({ eventId, leaseToken }) {
-              const obecny = webhooki.get(eventId);
-              if (!obecny || obecny.status !== 'processing' || obecny.leaseToken !== leaseToken) return false;
-              obecny.leaseExpiresAt = Date.now() + 300_000;
-              return true;
-            },
-            async zakonczWebhookKV({ eventId, leaseToken }) {
-              const obecny = webhooki.get(eventId);
-              if (!obecny || obecny.status !== 'processing' || obecny.leaseToken !== leaseToken) return false;
-              obecny.status = 'processed';
-              obecny.leaseToken = null;
-              return true;
-            },
-            async oznaczWebhookKVNieudany({ eventId, leaseToken }) {
-              const obecny = webhooki.get(eventId);
-              if (!obecny || obecny.status !== 'processing' || obecny.leaseToken !== leaseToken) return false;
-              obecny.status = 'failed';
-              obecny.leaseToken = null;
-              return true;
-            },
-          };
-        }
+        if (nazwa === 'kick-public-key') return publicKeyCoordinator;
+        if (nazwa === `webhook-${broadcasterId}`) return coordinator;
         if (nazwa === 'cutover-registry') {
           return {
             async pobierzGlobalnyStanCutoveru() { return null; },
