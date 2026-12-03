@@ -10,7 +10,10 @@ const {
   isUnknownGuildMemberError,
   isTransientDiscordError,
   isTransientWorkerError,
+  isFatalDiscordError,
+  isFatalWorkerError,
   getTransientSyncFailure,
+  getFatalSyncFailure,
 } = require('../role-sync.cjs');
 
 test('jawny status active nadaje rolę tylko gdy jej brakuje', () => {
@@ -157,4 +160,37 @@ test('brak błędów lub wyłącznie trwałe błędy nie są klasyfikowane jako 
     { status: 'rejected', reason: { status: 401 } },
     { status: 'rejected', reason: { code: 10007 } },
   ), null);
+});
+
+
+test('błędy autoryzacji Workera i Discorda są traktowane jako fatalne', () => {
+  for (const error of [{ status: 401 }, { status: 403 }, { statusCode: 401 }]) {
+    assert.equal(isFatalWorkerError(error), true);
+  }
+  for (const error of [{ status: 403 }, { statusCode: 401 }, { code: 50001 }, { rawError: { code: 50013 } }]) {
+    assert.equal(isFatalDiscordError(error), true);
+  }
+  assert.equal(isFatalWorkerError({ status: 503 }), false);
+  assert.equal(isFatalDiscordError({ status: 429 }), false);
+  assert.equal(isFatalDiscordError({ code: 10007 }), false);
+});
+
+test('fatalny błąd Workera nie jest ponawiany dla kolejnych kont', () => {
+  const workerError = { status: 401, message: 'unauthorized' };
+  const result = getFatalSyncFailure(
+    { status: 'rejected', reason: workerError },
+    { status: 'fulfilled', value: {} },
+  );
+  assert.equal(result.dependency, 'worker');
+  assert.equal(result.error, workerError);
+});
+
+test('brak dostępu Discorda zatrzymuje synchronizację zamiast powtarzać fetch dla każdego konta', () => {
+  const discordError = { status: 403, message: 'missing access' };
+  const result = getFatalSyncFailure(
+    { status: 'fulfilled', value: {} },
+    { status: 'rejected', reason: discordError },
+  );
+  assert.equal(result.dependency, 'discord');
+  assert.equal(result.error, discordError);
 });
