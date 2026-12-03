@@ -2,6 +2,8 @@
 
 ## Docelowa instalacja
 
+Ta instalacja jest przypięta do produkcyjnego kanału Kick `ljaylive` (`broadcaster_id = 78095619`). W `wrangler.toml` musi pozostać `KICK_BROADCASTER_ID = "78095619"`; nie używaj ID kanału testowego `CzituchAI` ani nie polegaj wyłącznie na wartości odczytanej z KV. Zmiana kanału wymaga osobnej, kontrolowanej procedury.
+
 Ta instalacja obsługuje dokładnie:
 - jeden kanał Kick, identyfikowany przez `broadcaster_id`;
 - jeden serwer Discord, identyfikowany przez `guild_id`;
@@ -14,7 +16,7 @@ Dane subskrypcji, zweryfikowane powiązania kont i deduplikacja webhooków są w
 ## Kompatybilność z działającym Workerem
 
 Zmiana zachowuje endpointy:
-- `/ljay-live` i `/ljay-live/start` — legacy OAuth dla kanału `ljaylive`; wymagają wcześniej skonfigurowanego, stabilnego `KICK_BROADCASTER_ID` (lub zgodnego, wcześniej utrwalonego `config:broadcaster_id`) i wiążą ten ID ze stanem callbacka. Nie są metodą pierwszego ustalenia kanału;
+- `/ljay-live` i `/ljay-live/start` — legacy OAuth dla kanału `ljaylive`; wymagają stabilnego `KICK_BROADCASTER_ID=78095619` i wiążą ten ID ze stanem callbacka. Nie są metodą pierwszego ustalenia kanału;
 - `/preview` — strona podglądu;
 - `/authorize`, `/callback`, `/webhook`, `/register-events`;
 - dotychczasowe endpointy `/api/*`.
