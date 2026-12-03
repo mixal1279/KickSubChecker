@@ -9,6 +9,18 @@ if (!base || !secret) {
   process.exit(1);
 }
 
+let workerUrl;
+try {
+  workerUrl = new URL(base);
+} catch {
+  console.error('WORKER_URL musi być poprawnym adresem HTTPS.');
+  process.exit(1);
+}
+if (workerUrl.protocol !== 'https:' || workerUrl.username || workerUrl.password || workerUrl.search || workerUrl.hash) {
+  console.error('WORKER_URL musi używać HTTPS i nie może zawierać danych logowania, query ani fragmentu.');
+  process.exit(1);
+}
+
 (async () => {
   const response = await fetch(`${base}/register-events`, {
     method: 'POST',
