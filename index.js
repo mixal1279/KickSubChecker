@@ -1100,6 +1100,13 @@ async function handleWebhook(request, env) {
     return text('Subscription updates are busy', 503, { 'Retry-After': '5' });
   }
   try {
+    const initialLockRenewed = await koordynator.odnówBlokade('subscriptions', subscriptionLockId, 120_000);
+    if (!initialLockRenewed) throw new Error('Utracono blokadę subskrypcji KV przed zapisem.');
+    const initialLeaseRenewed = await koordynator.odnówWebhookKV({
+      eventId: verification.id,
+      leaseToken: przejecie.leaseToken,
+    });
+    if (!initialLeaseRenewed) throw new Error('Utracono lease webhooka KV przed zapisem subskrypcji.');
     for (let index = 0; index < subscriptions.length; index++) {
       if (index > 0 && index % 15 === 0) {
         const lockOdnowiony = await koordynator.odnówBlokade('subscriptions', subscriptionLockId, 120_000);
