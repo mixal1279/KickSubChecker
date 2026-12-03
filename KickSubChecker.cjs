@@ -10,10 +10,28 @@ const {
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
 const { resolveSubscriptionStatus, decideRoleAction, isSameLinkedAccount, isUnknownGuildMemberError } = require('./role-sync.cjs');
+const { CommandCooldowns } = require('./command-cooldowns.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
 const SYNC_INTERVAL_MS = 10 * 60 * 1000;
 const USERNAME_RE = /^[a-zA-Z0-9_-]{1,25}$/;
+
+const commandCooldowns = new CommandCooldowns({
+  'sprawdz-suba': 5_000,
+  'moj-status': 5_000,
+  'polacz-konto': 60_000,
+  'sprawdz-teraz': 30_000,
+});
+
+async function odmowJesliCooldown(interaction) {
+  const remaining = commandCooldowns.check(interaction.commandName, interaction.user.id);
+  if (remaining <= 0) return false;
+  await interaction.reply({
+    content: `Ta komenda ma chwilowy limit. Spróbuj ponownie za ${Math.ceil(remaining / 1000)} s.`,
+    ephemeral: true,
+  });
+  return true;
+}
 
 function requireEnv(names) {
   const missing = names.filter((name) => !process.env[name]?.trim());
@@ -173,6 +191,7 @@ client.on('interactionCreate', async interaction => {
       return;
     }
     if (interaction.commandName === 'sprawdz-suba') {
+      if (await odmowJesliCooldown(interaction)) return;
       await interaction.deferReply({ ephemeral: true });
       const nick = interaction.options.getString('nick', true);
       const data = await checkSub(nick);
@@ -191,6 +210,7 @@ client.on('interactionCreate', async interaction => {
         .setDescription(description);
       await interaction.editReply({ embeds: [embed] });
     } else if (interaction.commandName === 'polacz-konto') {
+      if (await odmowJesliCooldown(interaction)) return;
       await interaction.deferReply({ ephemeral: true });
       const result = await workerRequest('/api/link/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ discord_id: interaction.user.id }) });
       await interaction.editReply(`Aby potwierdzić własność konta Kick, otwórz ten link i zaloguj się na swoje konto:
@@ -198,6 +218,7 @@ ${result.url}
 
 Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania roli.`);
     } else if (interaction.commandName === 'moj-status') {
+      if (await odmowJesliCooldown(interaction)) return;
       await interaction.deferReply({ ephemeral: true });
       const linked = await workerRequest(`/api/link?discord_id=${encodeURIComponent(interaction.user.id)}`);
       if (!linked.username) { await interaction.editReply('Nie masz zweryfikowanego konta Kick. Użyj `/polacz-konto`.'); return; }
@@ -229,6 +250,7 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
       if (!interaction.inGuild() || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageRoles)) {
         await interaction.reply({ content: 'Ta komenda wymaga uprawnienia Zarządzanie rolami.', ephemeral: true }); return;
       }
+      if (await odmowJesliCooldown(interaction)) return;
       await interaction.deferReply({ ephemeral: true });
       const stats = await syncRoles();
       await interaction.editReply(`Sprawdzono: ${stats.checked} | Nadano: ${stats.added} | Zdjęto: ${stats.removed} | Błędów: ${stats.errors}${stats.skipped ? ' | Synchronizacja już trwa.' : ''}`);
