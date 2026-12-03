@@ -6,6 +6,7 @@ import { OAuthTokenStore } from '../oauth-token-store.js';
 function utworzMagazyn() {
   const dane = new Map();
   const blokady = new Map();
+  const limityZadan = new Map();
   const preflightSessions = new Map();
   const preflightIds = new Map();
   const webhookiKV = new Map();
@@ -158,6 +159,24 @@ function utworzMagazyn() {
         if (!tokenyWlasciciela || tokenyWlasciciela.refresh_token !== poprzedni) return { toArray: () => [] };
         tokenyWlasciciela = { access_token: access, refresh_token: refresh, expires_at: expires };
         return { toArray: () => [{ id: 1 }] };
+      }
+      if (q.startsWith('DELETE FROM REQUEST_RATE_LIMITS')) {
+        for (const [key, row] of limityZadan) if (row.reset_at_ms <= args[0]) limityZadan.delete(key);
+        return { toArray: () => [] };
+      }
+      if (q.startsWith('SELECT REQUEST_COUNT, RESET_AT_MS FROM REQUEST_RATE_LIMITS')) {
+        const row = limityZadan.get(args[0]);
+        return { toArray: () => row ? [{ ...row }] : [] };
+      }
+      if (q.startsWith('INSERT INTO REQUEST_RATE_LIMITS')) {
+        const [key, resetAt] = args;
+        limityZadan.set(key, { request_count: 1, reset_at_ms: resetAt });
+        return { toArray: () => [] };
+      }
+      if (q.startsWith('UPDATE REQUEST_RATE_LIMITS SET REQUEST_COUNT = REQUEST_COUNT + 1')) {
+        const row = limityZadan.get(args[0]);
+        if (row) row.request_count += 1;
+        return { toArray: () => [] };
       }
       if (q.startsWith('INSERT INTO OAUTH_LOCKS')) {
         const [nazwa, id, leaseDo, teraz] = args;
@@ -472,6 +491,25 @@ test('blokada odświeżania dopuszcza tylko jednego właściciela', async () => 
   assert.equal(await magazyn.zwolnijBlokade('broadcaster', 'obcy-token'), false);
   assert.equal(await magazyn.zwolnijBlokade('broadcaster', wlasciciel), true);
   assert.ok(await magazyn.zarezerwujBlokade('broadcaster', 20_000));
+});
+
+test('limit żądań jest atomowy, odrzuca nadmiar i resetuje się po oknie', async () => {
+  const { magazyn } = utworzMagazyn();
+  const oryginalnyNow = Date.now;
+  let teraz = oryginalnyNow();
+  Date.now = () => teraz;
+  try {
+    const key = 'abcdefghijklmnopqrstuvwx:ljay-live';
+    assert.deepEqual(await magazyn.consumujLimitZadania(key, 2, 60_000), { allowed: true, retryAfterMs: 0 });
+    assert.deepEqual(await magazyn.consumujLimitZadania(key, 2, 60_000), { allowed: true, retryAfterMs: 0 });
+    const blocked = await magazyn.consumujLimitZadania(key, 2, 60_000);
+    assert.equal(blocked.allowed, false);
+    assert.ok(blocked.retryAfterMs > 0 && blocked.retryAfterMs <= 60_000);
+    teraz += 60_001;
+    assert.deepEqual(await magazyn.consumujLimitZadania(key, 2, 60_000), { allowed: true, retryAfterMs: 0 });
+  } finally {
+    Date.now = oryginalnyNow;
+  }
 });
 
 test('odnowienie blokady wymaga aktywnego właściciela i przedłuża lease', async () => {
