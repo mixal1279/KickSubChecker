@@ -731,15 +731,17 @@ async function handleCallback(request, env) {
               await env.SUBS_KV.delete(oldNameKey);
             }
           }
+          // Backfill wykonujemy jeszcze pod blokadą powiązań. Funkcja pobiera
+          // wspólny lease subskrypcji, współdzielony z webhookami KV.
+          await uzupelnijIdSubskrypcjiPoNickuKV(env, {
+            broadcasterId: await pobierzBroadcasterId(env),
+            kickUserId: user.user_id, kickUsername: username,
+          });
         } finally {
           await linkStore.zwolnijBlokade('account-links', lockId).catch((error) => {
             console.error('Nie udało się zwolnić blokady powiązań KV:', error.message);
           });
         }
-        // Zweryfikowane OAuth może bezpiecznie uzupełnić ID historycznej subskrypcji.
-        await uzupelnijIdSubskrypcjiPoNickuKV(env, {
-          kickUserId: user.user_id, kickUsername: username,
-        });
       }
       return text(`Połączono konto Kick @${username}. Możesz wrócić na Discorda; rola zostanie zsynchronizowana w ciągu 10 minut.`);
     } catch (error) { console.error('Błąd łączenia konta Kick:', error.message); return text('Nie udało się zweryfikować konta Kick. Spróbuj ponownie.', 502); }
@@ -1035,8 +1037,17 @@ async function handleWebhook(request, env) {
     return text('Webhook coordinator unavailable', 503, { 'Retry-After': '30' });
   }
 
+  const subscriptionLockId = await koordynator.zarezerwujBlokade('subscriptions', 120_000);
+  if (!subscriptionLockId) {
+    await koordynator.oznaczWebhookKVNieudany({
+      eventId: verification.id, leaseToken: przejecie.leaseToken,
+    }).catch((error) => console.error('Nie udało się zwolnić webhooka po kolizji blokady subskrypcji:', error.message));
+    return text('Subscription updates are busy', 503, { 'Retry-After': '5' });
+  }
   try {
     for (const subscription of subscriptions) {
+      const lockOdnowiony = await koordynator.odnówBlokade('subscriptions', subscriptionLockId, 120_000);
+      if (!lockOdnowiony) throw new Error('Utracono blokadę subskrypcji KV przed zapisem.');
       const leaseOdnowiony = await koordynator.odnówWebhookKV({
         eventId: verification.id,
         leaseToken: przejecie.leaseToken,
@@ -1055,6 +1066,10 @@ async function handleWebhook(request, env) {
     }).catch((markError) => console.error('Nie udało się oznaczyć webhooka KV jako failed:', markError.message));
     console.error('Błąd przetwarzania webhooka KV:', error.message);
     return text('Webhook processing failed', 500);
+  } finally {
+    await koordynator.zwolnijBlokade('subscriptions', subscriptionLockId).catch((error) => {
+      console.error('Nie udało się zwolnić blokady subskrypcji KV:', error.message);
+    });
   }
 }
 
@@ -1069,18 +1084,46 @@ async function zapiszIndeksSubskrypcjiPoId(env, record) {
   }
 }
 
-async function uzupelnijIdSubskrypcjiPoNickuKV(env, { kickUserId, kickUsername }) {
+async function uzupelnijIdSubskrypcjiPoNickuKV(env, { broadcasterId, kickUserId, kickUsername }) {
   const kickId = String(kickUserId ?? '');
   if (!/^[0-9]{1,32}$/.test(kickId) || typeof kickUsername !== 'string' || !USERNAME_RE.test(kickUsername)) return false;
-  const key = `sub:${kickUsername.toLowerCase()}`;
-  const old = await env.SUBS_KV.get(key, 'json');
-  if (!old || typeof old.expires_at !== 'string' || !Number.isFinite(Date.parse(old.expires_at))) return false;
-  const existingId = String(old.user_id || '');
-  if (existingId && existingId !== kickId) return false;
-  const record = { ...old, user_id: kickId };
-  await env.SUBS_KV.put(key, JSON.stringify(record));
-  await zapiszIndeksSubskrypcjiPoId(env, record);
-  return true;
+  if (typeof broadcasterId !== 'string' || !/^[0-9]{1,32}$/.test(broadcasterId)) {
+    throw new Error('Brak poprawnego broadcaster ID do bezpiecznego uzupełnienia subskrypcji.');
+  }
+  // Wspólny lease serializuje backfill z webhookami KV. Bez niego callback OAuth
+  // mógłby zapisać stary rekord po nowszym webhooku i cofnąć expires_at.
+  const koordynator = env.OAUTH_TOKENS?.getByName?.(`webhook-${broadcasterId}`);
+  if (!koordynator || typeof koordynator.zarezerwujBlokade !== 'function'
+    || typeof koordynator.odnówBlokade !== 'function'
+    || typeof koordynator.zwolnijBlokade !== 'function') {
+    throw new Error('Brak blokady współbieżności dla aktualizacji subskrypcji KV.');
+  }
+  const lockId = await koordynator.zarezerwujBlokade('subscriptions', 120_000);
+  if (!lockId) throw new Error('Aktualizacja subskrypcji jest chwilowo zajęta.');
+  try {
+    if (!await koordynator.odnówBlokade('subscriptions', lockId, 120_000)) {
+      throw new Error('Utracono blokadę aktualizacji subskrypcji.');
+    }
+    const key = `sub:${kickUsername.toLowerCase()}`;
+    const old = await env.SUBS_KV.get(key, 'json');
+    if (!old || typeof old.expires_at !== 'string' || !Number.isFinite(Date.parse(old.expires_at))) return false;
+    const existingId = String(old.user_id || '');
+    if (existingId && existingId !== kickId) return false;
+    const record = { ...old, user_id: kickId };
+    if (!await koordynator.odnówBlokade('subscriptions', lockId, 120_000)) {
+      throw new Error('Utracono blokadę przed zapisem uzupełnienia subskrypcji.');
+    }
+    await env.SUBS_KV.put(key, JSON.stringify(record));
+    if (!await koordynator.odnówBlokade('subscriptions', lockId, 120_000)) {
+      throw new Error('Utracono blokadę przed aktualizacją indeksu subskrypcji.');
+    }
+    await zapiszIndeksSubskrypcjiPoId(env, record);
+    return true;
+  } finally {
+    await koordynator.zwolnijBlokade('subscriptions', lockId).catch((error) => {
+      console.error('Nie udało się zwolnić blokady aktualizacji subskrypcji:', error.message);
+    });
+  }
 }
 
 async function saveSubscription(env, subscription) {
