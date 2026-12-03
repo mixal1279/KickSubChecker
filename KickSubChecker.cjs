@@ -154,18 +154,18 @@ async function syncRoles(logFn = console.log) {
         const status = resolveSubscriptionStatus(data);
         const action = decideRoleAction(status, hasRole);
         if (action === 'add' || action === 'remove') {
-          // The /api/links response is only a snapshot. Re-read the current
-          // Discord -> Kick mapping immediately before changing permissions.
-          const currentLink = await workerRequest(`/api/link?discord_id=${encodeURIComponent(discordId)}`);
-          if (!isSameLinkedAccount(link, currentLink)) {
-            logFn(`Pominięto zmianę roli dla ${username}: konto Kick zostało zmienione lub odłączone podczas synchronizacji.`);
-            continue;
-          }
-          // The first subscription response can become stale while the link is revalidated.
-          // Re-read before either granting or revoking a Discord role.
+          // Re-read subscription state; the first result may have become stale.
           const latestStatus = resolveSubscriptionStatus(await checkSub(username, kickUserId || null));
           if (!isStatusStillCurrent(action, latestStatus)) {
             logFn(`Pominięto zmianę roli dla ${username}: status subskrypcji zmienił się lub jest nieznany.`);
+            continue;
+          }
+          // Validate the mapping last, immediately before changing Discord permissions.
+          // Discord and the Worker cannot share a transaction, so this minimizes (but
+          // cannot eliminate) the relink race window.
+          const currentLink = await workerRequest(`/api/link?discord_id=${encodeURIComponent(discordId)}`);
+          if (!isSameLinkedAccount(link, currentLink)) {
+            logFn(`Pominięto zmianę roli dla ${username}: konto Kick zostało zmienione lub odłączone podczas synchronizacji.`);
             continue;
           }
           if (action === 'add') {
