@@ -13,7 +13,7 @@ Projekt ma dwie osobne części: `KickSubChecker.cjs` to bot Discord (Node.js), 
 1. W katalogu projektu zaloguj Wrangler: `npx wrangler login`.
 2. **Przy kontynuowaniu istniejącej instalacji zachowaj obecny namespace `SUBS_KV` z `wrangler.toml`.** Sprawdź jego istnienie przez `npx wrangler kv namespace list`; nie twórz nowego namespace i nie podmieniaj ID, bo odetniesz Workera od istniejących subskrypcji, tokenów OAuth i stanu webhooków.
 3. Tylko przy zupełnie nowej instalacji utwórz namespace poleceniem `npx wrangler kv namespace create SUBS_KV` i wpisz otrzymane ID do `wrangler.toml`.
-4. Utwórz aplikację na https://dev.kick.com. W jej ustawieniach ustaw Redirect URI dokładnie na `https://TWOJ-WORKER.workers.dev/callback`.
+4. Utwórz aplikację na https://dev.kick.com. W jej ustawieniach ustaw Redirect URI dokładnie na `https://api.kicksubchecker.pl/callback`.
 5. Ustaw `REDIRECT_URI` w `wrangler.toml` na ten sam adres i zastąp nazwę Workera/host w konfiguracji. Produkcyjny kanał tej instalacji jest przypięty przez `KICK_BROADCASTER_ID = "78095619"` (`ljaylive`). Nie usuwaj tej zmiennej ani nie zastępuj jej ID testowego kanału; zmiana kanału wymaga osobnej procedury.
 6. Ustaw sekrety. `BOT_API_SECRET` musi być długim losowym sekretem, identycznym w Workerze i w `.env` bota. `ADMIN_API_SECRET` musi być innym, niezależnym sekretem i nie może trafić do konfiguracji bota:
 
@@ -26,21 +26,21 @@ Projekt ma dwie osobne części: `KickSubChecker.cjs` to bot Discord (Node.js), 
 
 7. Przed wdrożeniem sprawdź, czy ID KV i D1 w `wrangler.toml` wskazują zasoby właściwego konta Cloudflare oraz czy `REDIRECT_URI` jest poprawny. Przy istniejącej instalacji nie zastępuj tych ID nowymi zasobami.
 8. Wdróż Workera: `npx wrangler deploy`.
-9. Administrator tworzy jednorazowy link OAuth właściciela kanału przez `POST https://TWOJ-WORKER.workers.dev/api/owner/start` z nagłówkiem `Authorization: Bearer TWÓJ_ADMIN_API_SECRET`, a następnie przekazuje zwrócone `url` właścicielowi kanału (np. Ljay). Użyj `ADMIN_API_SECRET`, nigdy `BOT_API_SECRET`. Link jest jednorazowy i wygasa po 10 minutach. Właściciel zatwierdza OAuth.
+9. Administrator tworzy jednorazowy link OAuth właściciela kanału przez `POST https://api.kicksubchecker.pl/api/owner/start` z nagłówkiem `Authorization: Bearer TWÓJ_ADMIN_API_SECRET`, a następnie przekazuje zwrócone `url` właścicielowi kanału (np. Ljay). Użyj `ADMIN_API_SECRET`, nigdy `BOT_API_SECRET`. Link jest jednorazowy i wygasa po 10 minutach. Właściciel zatwierdza OAuth.
 
    ```bash
-   curl -X POST 'https://TWOJ-WORKER.workers.dev/api/owner/start' \
+   curl -X POST 'https://api.kicksubchecker.pl/api/owner/start' \
      -H "Authorization: Bearer $ADMIN_API_SECRET"
    ```
    Otwórz pole `url` ze zwróconego JSON-a.
-10. Zarejestruj eventy metodą POST z nagłówkiem `Authorization: Bearer TWÓJ_ADMIN_API_SECRET` na `https://TWOJ-WORKER.workers.dev/register-events`. Nie zapisuj `ADMIN_API_SECRET` w `.env` używanym przez bota; ustaw go tylko w środowisku administratora. Endpoint nie jest przeznaczony do otwierania w przeglądarce. Przykład:
+10. Zarejestruj eventy metodą POST z nagłówkiem `Authorization: Bearer TWÓJ_ADMIN_API_SECRET` na `https://api.kicksubchecker.pl/register-events`. Nie zapisuj `ADMIN_API_SECRET` w `.env` używanym przez bota; ustaw go tylko w środowisku administratora. Endpoint nie jest przeznaczony do otwierania w przeglądarce. Przykład:
 
    ```bash
-   curl -X POST 'https://TWOJ-WORKER.workers.dev/register-events' \
+   curl -X POST 'https://api.kicksubchecker.pl/register-events' \
      -H 'Authorization: Bearer TWÓJ_SEKRET'
    ```
 
-11. W panelu Kick Developer włącz webhooks i ustaw adres `https://TWOJ-WORKER.workers.dev/webhook`. Endpoint weryfikuje podpis oraz odrzuca znaczniki czasu starsze niż 5 minut. ID zdarzenia zapisuje jako przetworzone dopiero po udanym zapisie danych; ponowiona dostawa po błędzie może więc dokończyć przetwarzanie.
+11. W panelu Kick Developer włącz webhooks i ustaw adres `https://api.kicksubchecker.pl/webhook`. Endpoint weryfikuje podpis oraz odrzuca znaczniki czasu starsze niż 5 minut. ID zdarzenia zapisuje jako przetworzone dopiero po udanym zapisie danych; ponowiona dostawa po błędzie może więc dokończyć przetwarzanie.
 
 ## 2. Bot Discord
 
