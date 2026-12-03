@@ -17,6 +17,11 @@ function decideRoleAction(status, hasRole) {
 // A role decision is valid only for the Kick account that was checked.
 // If either snapshot has an ID, both IDs must match; username is only a
 // fallback for legacy links that have no ID in either snapshot.
+function isUnknownGuildMemberError(error) {
+  const code = Number(error?.code ?? error?.rawError?.code);
+  return code === 10007; // Discord API: Unknown Member (user left the guild).
+}
+
 function isSameLinkedAccount(snapshot, current) {
   if (!snapshot || typeof snapshot !== 'object' || !current || typeof current !== 'object') return false;
 
@@ -29,4 +34,4 @@ function isSameLinkedAccount(snapshot, current) {
   return Boolean(snapshotUsername && currentUsername && snapshotUsername === currentUsername);
 }
 
-module.exports = { resolveSubscriptionStatus, decideRoleAction, isSameLinkedAccount };
+module.exports = { resolveSubscriptionStatus, decideRoleAction, isSameLinkedAccount, isUnknownGuildMemberError };
