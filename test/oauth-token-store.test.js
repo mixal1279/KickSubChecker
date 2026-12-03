@@ -645,6 +645,20 @@ test('retencja usuwa wygasłe, porzucone webhooki processing, ale nie aktywne le
     assert.equal(result.status, 'acquired');
     assert.equal(webhookiKV.has('abandoned-expired'), false);
     assert.equal(webhookiKV.has('abandoned-retained'), true);
+
+    webhookiKV.set('active-lease', {
+      event_type: 'channel.subscription.new',
+      status: 'processing',
+      lease_token: 'active-lease-token',
+      lease_expires_at_ms: teraz + 60_000,
+      expires_at_ms: teraz - 1,
+    });
+    const blocked = await magazyn.przejmijWebhookKV({
+      eventId: 'another-fresh-event',
+      eventType: 'channel.subscription.new',
+    });
+    assert.deepEqual(blocked, { status: 'processing' });
+    assert.equal(webhookiKV.has('active-lease'), true);
   } finally {
     Date.now = zegar;
   }
