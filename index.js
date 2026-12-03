@@ -52,52 +52,61 @@ async function sprawdzLimitZadan(env, identity, bucket, limit, windowMs) {
 
 async function uzupelnijIndeksIdKickKV(env, broadcasterId, odnówBlokade) {
   const markerKey = `link:index-ready:${broadcasterId}`;
-  if (await env.SUBS_KV.get(markerKey) === '1') return;
+  if (await env.SUBS_KV.get(markerKey) === '1') return { complete: true, alreadyReady: true };
 
-  let cursor;
-  const seenCursors = new Set();
-  do {
-    if (!await odnówBlokade()) throw new Error('Utracono blokadę podczas budowania indeksu Kick ID.');
-    const page = await env.SUBS_KV.list({ prefix: 'link:discord:', cursor, limit: 1000 });
-    if (!page || !Array.isArray(page.keys) || typeof page.list_complete !== 'boolean') {
-      throw new Error('KV zwróciło nieprawidłową stronę podczas budowania indeksu Kick ID.');
-    }
-    for (const item of page.keys) {
-      if (!await odnówBlokade()) throw new Error('Utracono blokadę podczas budowania indeksu Kick ID.');
-      if (!item || typeof item.name !== 'string' || !item.name.startsWith('link:discord:')) {
-        throw new Error('KV zwróciło nieprawidłowy klucz powiązania.');
-      }
-      const record = await env.SUBS_KV.get(item.name, 'json');
-      if (!record || record.kick_user_id == null) continue;
-      const kickId = String(record.kick_user_id);
-      const discordId = String(record.discord_id || '');
-      if (!/^[0-9]{1,32}$/.test(kickId) || !/^[0-9]{17,20}$/.test(discordId)) {
-        throw new Error('Istniejące powiązanie KV ma nieprawidłowe ID; indeks Kick ID nie został zatwierdzony.');
-      }
-      const indexKey = `link:kick-id:${kickId}`;
-      const indexed = await env.SUBS_KV.get(indexKey, 'json');
-      if (indexed && indexed.discord_id !== discordId) {
-        const indexedOwner = await env.SUBS_KV.get(`link:discord:${indexed.discord_id}`, 'json');
-        if (!indexedOwner || String(indexedOwner.kick_user_id || '') === kickId) {
-          throw new Error('Wykryto duplikat Kick User ID w istniejących powiązaniach KV. Wymagana ręczna naprawa przed dalszym łączeniem kont.');
-        }
-        await env.SUBS_KV.delete(indexKey);
-      }
-      if (!await odnówBlokade()) throw new Error('Utracono blokadę podczas budowania indeksu Kick ID.');
-      await env.SUBS_KV.put(indexKey, JSON.stringify(record));
-    }
+  const cursorKey = `link:index-cursor:${broadcasterId}`;
+  const cursor = await env.SUBS_KV.get(cursorKey);
+  if (cursor !== null && (typeof cursor !== 'string' || cursor.length > 2048)) {
+    throw new Error('Zapisany kursor indeksu Kick ID jest nieprawidłowy.');
+  }
+  if (!await odnówBlokade()) throw new Error('Utracono blokadę przed budowaniem indeksu Kick ID.');
+  const page = await env.SUBS_KV.list({ prefix: 'link:discord:', cursor: cursor || undefined, limit: 200 });
+  if (!page || !Array.isArray(page.keys) || typeof page.list_complete !== 'boolean') {
+    throw new Error('KV zwróciło nieprawidłową stronę podczas budowania indeksu Kick ID.');
+  }
 
-    if (page.list_complete) break;
-    if (typeof page.cursor !== 'string' || !page.cursor || seenCursors.has(page.cursor)) {
-      throw new Error('Paginacja KV nie zakończyła się poprawnie; indeks Kick ID nie został zatwierdzony.');
+  for (let index = 0; index < page.keys.length; index++) {
+    if (index > 0 && index % 25 === 0 && !await odnówBlokade()) {
+      throw new Error('Utracono blokadę podczas budowania indeksu Kick ID.');
     }
-    seenCursors.add(page.cursor);
-    cursor = page.cursor;
-  } while (true);
+    const item = page.keys[index];
+    if (!item || typeof item.name !== 'string' || !item.name.startsWith('link:discord:')) {
+      throw new Error('KV zwróciło nieprawidłowy klucz powiązania.');
+    }
+    const record = await env.SUBS_KV.get(item.name, 'json');
+    if (!record || record.kick_user_id == null) continue;
+    const kickId = String(record.kick_user_id);
+    const discordId = String(record.discord_id || '');
+    if (!/^[0-9]{1,32}$/.test(kickId) || !/^[0-9]{17,20}$/.test(discordId)) {
+      throw new Error('Istniejące powiązanie KV ma nieprawidłowe ID; indeks Kick ID nie został zatwierdzony.');
+    }
+    const indexKey = `link:kick-id:${kickId}`;
+    const indexed = await env.SUBS_KV.get(indexKey, 'json');
+    if (indexed && indexed.discord_id !== discordId) {
+      const indexedOwner = await env.SUBS_KV.get(`link:discord:${indexed.discord_id}`, 'json');
+      // link:discord jest źródłem prawdy. Brak rekordu właściciela oznacza
+      // osierocony indeks po przerwanym zapisie; można go bezpiecznie odbudować.
+      if (indexedOwner && String(indexedOwner.kick_user_id || '') === kickId) {
+        throw new Error('Wykryto duplikat Kick User ID w istniejących powiązaniach KV. Wymagana ręczna naprawa przed dalszym łączeniem kont.');
+      }
+      await env.SUBS_KV.delete(indexKey);
+    }
+    await env.SUBS_KV.put(indexKey, JSON.stringify(record));
+  }
 
-  if (!await odnówBlokade()) throw new Error('Utracono blokadę przed zatwierdzeniem indeksu Kick ID.');
-  await env.SUBS_KV.put(markerKey, '1');
+  if (page.list_complete) {
+    await env.SUBS_KV.delete(cursorKey);
+    if (!await odnówBlokade()) throw new Error('Utracono blokadę przed zatwierdzeniem indeksu Kick ID.');
+    await env.SUBS_KV.put(markerKey, '1');
+    return { complete: true, processed: page.keys.length };
+  }
+  if (typeof page.cursor !== 'string' || !page.cursor || page.cursor === cursor) {
+    throw new Error('Paginacja KV nie zakończyła się poprawnie; indeks Kick ID nie został zatwierdzony.');
+  }
+  await env.SUBS_KV.put(cursorKey, page.cursor, { expirationTtl: 86_400 });
+  return { complete: false, processed: page.keys.length };
 }
+
 async function zapiszTokenJednorazowy(env, token, typ, dane) {
   return magazynTokenow(env, token).zapisz(token, typ, dane, Date.now() + TOKEN_TTL_MS);
 }
@@ -672,7 +681,10 @@ async function handleCallback(request, env) {
         try {
           const odnówBlokade = () => linkStore.odnówBlokade('account-links', lockId, 120_000);
           if (!await odnówBlokade()) throw new Error('Nie udało się potwierdzić blokady powiązań KV.');
-          await uzupelnijIndeksIdKickKV(env, await pobierzBroadcasterId(env), odnówBlokade);
+          const indexBuild = await uzupelnijIndeksIdKickKV(env, await pobierzBroadcasterId(env), odnówBlokade);
+          if (!indexBuild.complete) {
+            return text('Indeks powiązań jest budowany. Ponów komendę /polacz-konto za chwilę, aby dokończyć łączenie.', 503, { 'Retry-After': '5' });
+          }
           const discordKey = `link:discord:${pending.discord_id}`;
           const kickIdKey = `link:kick-id:${user.user_id}`;
           const kickNameKey = `link:kick:${username}`;
@@ -734,6 +746,7 @@ async function handleCallback(request, env) {
           // wspólny lease subskrypcji, współdzielony z webhookami KV.
           await uzupelnijIdSubskrypcjiPoNickuKV(env, {
             broadcasterId: await pobierzBroadcasterId(env),
+            discordUserId: pending.discord_id,
             kickUserId: user.user_id, kickUsername: username,
           });
         } finally {
@@ -888,15 +901,6 @@ async function handleWebhook(request, env) {
     return text('Unsupported event type or version', 400);
   }
   const subscriptionId = request.headers.get('Kick-Event-Subscription-Id') || '';
-  const zapisaneSubskrypcje = await env.SUBS_KV.get('kick:webhook:subscription_ids', 'json');
-  if (!walidujIdSubskrypcjiWebhooka(subscriptionId, eventType, zapisaneSubskrypcje)) {
-    console.warn('Odrzucono webhook z nieznanym ID subskrypcji:', {
-      eventId: verification.id,
-      eventType,
-      subscriptionId: subscriptionId || null,
-    });
-    return text('Unknown webhook subscription', 403);
-  }
   const repo = repozytorium(env);
   const broadcasterId = await pobierzBroadcasterId(env);
   const payloadBroadcasterId = String(payload?.broadcaster?.user_id ?? '');
@@ -907,6 +911,18 @@ async function handleWebhook(request, env) {
       receivedBroadcasterId: payloadBroadcasterId || null,
     });
     return text('Broadcaster mismatch', 403);
+  }
+  const zapisaneSubskrypcje = await env.SUBS_KV.get('kick:webhook:subscription_ids', 'json');
+  if (zapisaneSubskrypcje === null) {
+    if (!subscriptionId || subscriptionId.length > 128) return text('Unknown webhook subscription', 403);
+    console.warn('Webhook subscription map is not initialized; accepting signed event for pinned broadcaster.');
+  } else if (!walidujIdSubskrypcjiWebhooka(subscriptionId, eventType, zapisaneSubskrypcje)) {
+    console.warn('Odrzucono webhook z nieznanym ID subskrypcji:', {
+      eventId: verification.id,
+      eventType,
+      subscriptionId: subscriptionId || null,
+    });
+    return text('Unknown webhook subscription', 403);
   }
   
   if (repo) {
@@ -1044,15 +1060,17 @@ async function handleWebhook(request, env) {
     return text('Subscription updates are busy', 503, { 'Retry-After': '5' });
   }
   try {
-    for (const subscription of subscriptions) {
-      const lockOdnowiony = await koordynator.odnówBlokade('subscriptions', subscriptionLockId, 120_000);
-      if (!lockOdnowiony) throw new Error('Utracono blokadę subskrypcji KV przed zapisem.');
-      const leaseOdnowiony = await koordynator.odnówWebhookKV({
-        eventId: verification.id,
-        leaseToken: przejecie.leaseToken,
-      });
-      if (!leaseOdnowiony) throw new Error('Utracono lease webhooka KV przed zapisem subskrypcji.');
-      await saveSubscription(env, subscription);
+    for (let index = 0; index < subscriptions.length; index++) {
+      if (index > 0 && index % 15 === 0) {
+        const lockOdnowiony = await koordynator.odnówBlokade('subscriptions', subscriptionLockId, 120_000);
+        if (!lockOdnowiony) throw new Error('Utracono blokadę subskrypcji KV przed zapisem.');
+        const leaseOdnowiony = await koordynator.odnówWebhookKV({
+          eventId: verification.id,
+          leaseToken: przejecie.leaseToken,
+        });
+        if (!leaseOdnowiony) throw new Error('Utracono lease webhooka KV przed zapisem subskrypcji.');
+      }
+      await saveSubscription(env, subscriptions[index]);
     }
     const zakonczono = await koordynator.zakonczWebhookKV({
       eventId: verification.id, leaseToken: przejecie.leaseToken,
@@ -1083,9 +1101,11 @@ async function zapiszIndeksSubskrypcjiPoId(env, record) {
   }
 }
 
-async function uzupelnijIdSubskrypcjiPoNickuKV(env, { broadcasterId, kickUserId, kickUsername }) {
+async function uzupelnijIdSubskrypcjiPoNickuKV(env, { broadcasterId, discordUserId, kickUserId, kickUsername }) {
   const kickId = String(kickUserId ?? '');
-  if (!/^[0-9]{1,32}$/.test(kickId) || typeof kickUsername !== 'string' || !USERNAME_RE.test(kickUsername)) return false;
+  const discordId = String(discordUserId ?? '');
+  if (!/^[0-9]{1,32}$/.test(kickId) || !/^[0-9]{17,20}$/.test(discordId)
+    || typeof kickUsername !== 'string' || !USERNAME_RE.test(kickUsername)) return false;
   if (typeof broadcasterId !== 'string' || !/^[0-9]{1,32}$/.test(broadcasterId)) {
     throw new Error('Brak poprawnego broadcaster ID do bezpiecznego uzupełnienia subskrypcji.');
   }
@@ -1103,6 +1123,15 @@ async function uzupelnijIdSubskrypcjiPoNickuKV(env, { broadcasterId, kickUserId,
     if (!await koordynator.odnówBlokade('subscriptions', lockId, 120_000)) {
       throw new Error('Utracono blokadę aktualizacji subskrypcji.');
     }
+    const [linkByDiscord, linkByKick] = await Promise.all([
+      env.SUBS_KV.get(`link:discord:${discordId}`, 'json'),
+      env.SUBS_KV.get(`link:kick-id:${kickId}`, 'json'),
+    ]);
+    if (
+      !linkByDiscord || String(linkByDiscord.kick_user_id || '') !== kickId
+      || !linkByKick || String(linkByKick.discord_id || '') !== discordId
+      || String(linkByDiscord.username || '').toLowerCase() !== kickUsername.toLowerCase()
+    ) return false;
     const key = `sub:${kickUsername.toLowerCase()}`;
     const old = await env.SUBS_KV.get(key, 'json');
     if (!old || typeof old.expires_at !== 'string' || !Number.isFinite(Date.parse(old.expires_at))) return false;
@@ -1132,25 +1161,35 @@ async function saveSubscription(env, subscription) {
   const expiry = Date.parse(subscription.expires_at);
   if (!Number.isFinite(expiry)) throw new TypeError('Nieprawidłowa data wygaśnięcia subskrypcji.');
   const oldExpiry = Date.parse(old?.expires_at || '');
-  const nowszyEvent = !old || !Number.isFinite(oldExpiry) || expiry > oldExpiry;
   const incomingUserId = String(subscription.user_id ?? '');
   const oldUserId = String(old?.user_id || '');
   const poprawnyIncomingId = /^[0-9]{1,32}$/.test(incomingUserId);
-  const userId = nowszyEvent
-    ? (poprawnyIncomingId ? incomingUserId : oldUserId)
-    : (!oldUserId && poprawnyIncomingId ? incomingUserId : oldUserId);
+
+  // Nick Kick może zostać ponownie użyty. Nie przenosimy starego expires_at
+  // na nowe ID ani nie przedłużamy starego ID zdarzeniem bez stabilnego ID.
+  if (poprawnyIncomingId && old && oldUserId !== incomingUserId) {
+    await zapiszIndeksSubskrypcjiPoId(env, {
+      user_id: incomingUserId, username, expires_at: subscription.expires_at,
+      source: subscription.source, updated_at: new Date().toISOString(),
+    });
+    return;
+  }
+  if (oldUserId && !poprawnyIncomingId) {
+    console.warn('Pominięto webhook bez stabilnego Kick User ID dla nicku przypisanego do innego rekordu ID.');
+    return;
+  }
+
+  const nowszyEvent = !old || !Number.isFinite(oldExpiry) || expiry > oldExpiry;
   const record = nowszyEvent
     ? {
-        user_id: /^[0-9]{1,32}$/.test(userId) ? userId : '',
+        user_id: poprawnyIncomingId ? incomingUserId : '',
         username,
         expires_at: subscription.expires_at,
         source: subscription.source,
         updated_at: new Date().toISOString(),
       }
-    : { ...old, user_id: /^[0-9]{1,32}$/.test(userId) ? userId : '' };
+    : { ...old, user_id: poprawnyIncomingId ? incomingUserId : '' };
 
-  // Starszy event nie cofa stanu subskrypcji, ale może uzupełnić brakujące,
-  // stabilne Kick User ID potrzebne do bezpiecznego wyszukiwania po ID.
   if (nowszyEvent || record.user_id !== oldUserId) {
     await env.SUBS_KV.put(key, JSON.stringify(record));
   }
