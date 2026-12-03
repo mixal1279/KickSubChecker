@@ -665,7 +665,7 @@ async function handleCallback(request, env) {
             // Po przerwanym relinkowaniu indeks może wskazywać poprzednie konto.
             // Jest nieaktualny tylko wtedy, gdy jego rekord Discord wskazuje już inne Kick ID.
             const indexedOwner = await env.SUBS_KV.get(`link:discord:${existingById.discord_id}`, 'json');
-            if (!indexedOwner || String(indexedOwner.kick_user_id || '') === String(user.user_id)) {
+            if (indexedOwner && String(indexedOwner.kick_user_id || '') === String(user.user_id)) {
               return text('To konto Kick jest już połączone z innym kontem Discord. Skontaktuj się z administratorem.', 409);
             }
             if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
@@ -681,6 +681,17 @@ async function handleCallback(request, env) {
             // Nick mógł zostać zwolniony i ponownie przydzielony przez Kick.
           }
 
+          // Najpierw zapisujemy indeks unikalności. Jeśli Worker przerwie się
+          // przed zapisem link:discord, kolejna próba rozpozna i usunie osierocony indeks.
+          if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
+          await env.SUBS_KV.put(kickIdKey, JSON.stringify(record));
+          if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
+          await env.SUBS_KV.put(discordKey, JSON.stringify(record));
+          if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
+          await env.SUBS_KV.put(kickNameKey, JSON.stringify(record));
+
+          // Stare indeksy usuwamy dopiero po zapisaniu nowego powiązania.
+          // Pozostawione po awarii wpisy są wykrywane jako nieaktualne przy następnym linkowaniu.
           if (previous?.kick_user_id && String(previous.kick_user_id) !== String(user.user_id)) {
             const oldIdKey = `link:kick-id:${previous.kick_user_id}`;
             const oldIdRecord = await env.SUBS_KV.get(oldIdKey, 'json');
@@ -697,13 +708,6 @@ async function handleCallback(request, env) {
               await env.SUBS_KV.delete(oldNameKey);
             }
           }
-
-          if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
-          await env.SUBS_KV.put(discordKey, JSON.stringify(record));
-          if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
-          await env.SUBS_KV.put(kickIdKey, JSON.stringify(record));
-          if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
-          await env.SUBS_KV.put(kickNameKey, JSON.stringify(record));
         } finally {
           await linkStore.zwolnijBlokade('account-links', lockId).catch((error) => {
             console.error('Nie udało się zwolnić blokady powiązań KV:', error.message);
