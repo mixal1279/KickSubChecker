@@ -25,6 +25,8 @@ Projekt ma dwie osobne części: `KickSubChecker.cjs` to bot Discord (Node.js), 
    ```
 
 7. Przed wdrożeniem sprawdź, czy ID KV i D1 w `wrangler.toml` wskazują zasoby właściwego konta Cloudflare oraz czy `REDIRECT_URI` jest poprawny. Przy istniejącej instalacji nie zastępuj tych ID nowymi zasobami.
+> **Uwaga dla istniejącej instalacji produkcyjnej:** kroki 8–11 poniżej opisują standardowe pierwsze wdrożenie. Nie wykonuj ich jako aktualizacji działającego Workera KickSubChecker. Dla istniejącej instalacji przejście na backend v2 ma osobną, etapową procedurę w [docs/cutover-runbook.md](docs/cutover-runbook.md). W szczególności nie wdrażaj bez wcześniejszego potwierdzenia bindingów KV/D1/ Durable Object, migracji klasy DO, sekretu `ADMIN_API_SECRET`, zgodności ID zasobów oraz planu zachowania aktywnych linków OAuth. Wdrożenie przygotowawcze wymaga osobnej decyzji; nie jest tym samym co cutover danych.
+
 8. Wdróż Workera: `npx wrangler deploy`.
 9. Administrator tworzy jednorazowy link OAuth właściciela kanału przez `POST https://api.kicksubchecker.pl/api/owner/start` z nagłówkiem `Authorization: Bearer TWÓJ_ADMIN_API_SECRET`, a następnie przekazuje zwrócone `url` właścicielowi kanału (np. Ljay). Użyj `ADMIN_API_SECRET`, nigdy `BOT_API_SECRET`. Link jest jednorazowy i wygasa po 10 minutach. Właściciel zatwierdza OAuth.
 
@@ -89,8 +91,9 @@ Backend v2 przechowuje powiązania, subskrypcje i webhooki w D1, a autorytatywne
 Szczegółowa, bezpieczna procedura znajduje się w [docs/backend-v2-migration.md](docs/backend-v2-migration.md). Najważniejsze:
 - skonfiguruj binding D1 (`DB`) i zastosuj migracje `0001` → `0002` → `0003` → `0004` → `0005` → `0006` → `0007`;
 - instalacja obsługuje jeden kanał Kick i jeden serwer Discord;
-- pozostaw `D1_ENABLED = "false"` i zastosuj wszystkie migracje SQL;
-- włącz `MIGRATION_WRITE_FREEZE = "true"`, wyłącz gradual deployments i potwierdź, że stare wersje Workera nie obsługują już ruchu;
+- rozpocznij od osobnego wdrożenia przygotowawczego opisanego w runbooku: `D1_ENABLED = "false"`, `MIGRATION_WRITE_FREEZE = "false"`, komplet zweryfikowanych bindingów KV/D1/DO i migracja klasy Durable Object `v1`; to wdrożenie nie przełącza danych;
+- po wdrożeniu przygotowawczym odczekaj co najmniej 10 minut od utworzenia ostatniego linku OAuth przez poprzednią wersję albo unieważnij te linki i wygeneruj ponownie; stare jednorazowe stany OAuth nie są automatycznie przenoszone do DO;
+- dopiero potem, w uzgodnionym oknie serwisowym, włącz `MIGRATION_WRITE_FREEZE = "true"`, wyłącz gradual deployments i potwierdź, że stare wersje Workera nie obsługują już ruchu;
 - odczekaj co najmniej 2 minuty po potwierdzeniu wycofania starych wersji; sam czas nie zastępuje weryfikacji;
 - wykonaj pełny globalny dry-run dopiero podczas freeze, używając jednego `preflight_id` dla wszystkich stron; wymagaj `cutover_ready = true` i zera błędów, skipów oraz duplikatów;
 - wykonaj import z `?dry_run=false`, utrzymując freeze; sprawdź markery, raport, źródła `gift`, `new`, `renewal` i dane po nicku oraz ID;
