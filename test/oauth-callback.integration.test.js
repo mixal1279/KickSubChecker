@@ -635,6 +635,26 @@ test('callback KV zachowawczo blokuje kolizję nicku z legacy rekordem bez Kick 
 });
 
 
+test('callback KV usuwa osierocony indeks nicku zamiast blokować nowe powiązanie', async () => {
+  const env = utworzEnv();
+  env.kv.set('config:broadcaster_id', '123456789');
+  env.kv.set('link:kick:staleusername', JSON.stringify({
+    discord_id: '123456789012345679',
+    username: 'StaleUsername',
+    kick_user_id: '111222333',
+  }));
+  const stateToken = 'StateToken_123456789012353';
+  await dodajState(env, { owner: false, discord_id: '123456789012345678', stateToken });
+  await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
+    ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
+    : odpowiedzKick({ data: [{ user_id: '987654321', username: 'StaleUsername' }] }), async () => {
+    const response = await worker.fetch(request(`/callback?code=${code}&state=${stateToken}`), env);
+    assert.equal(response.status, 200);
+  });
+  assert.equal(JSON.parse(env.kv.get('link:kick:staleusername')).discord_id, '123456789012345678');
+  assert.equal(JSON.parse(env.kv.get('link:kick-id:987654321')).discord_id, '123456789012345678');
+});
+
 test('callback KV odbudowuje indeks Kick ID ze starszych powiązań przed relinkowaniem', async () => {
   const env = utworzEnv();
   env.kv.set('config:broadcaster_id', '123456789');
