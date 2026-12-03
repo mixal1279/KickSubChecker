@@ -179,23 +179,23 @@ test('awaria Workera nie jest ukrywana przez równoczesny Unknown Member Discord
 });
 
 test('brak uprawnienia Manage Roles przerywa cykl przed pobraniem listy kont', async () => {
-  const h = makeHarness();
-  // Zależność wstrzyknięta przez client mock zostaje ograniczona bez dotykania Discorda.
-  const original = h.run;
-  assert.equal(typeof original, 'function');
+  let workerCalls = 0;
+  let checkCalls = 0;
   const blocked = createRoleSyncRunner({
     client: { guilds: { fetch: async () => ({
       roles: { fetch: async () => ({ id: 'subscriber-role', name: 'Subscriber', managed: false, position: 2 }) },
       members: { fetchMe: async () => ({ permissions: { has: () => false }, roles: { highest: { position: 10, name: 'Bot' } } }) },
     }) } },
     loadConfig: () => ({ guildId: 'guild-1', roleId: 'subscriber-role' }),
-    workerRequest: async () => { throw new Error('Nie powinno zostać wywołane'); },
-    checkSub: async () => { throw new Error('Nie powinno zostać wywołane'); },
+    workerRequest: async () => { workerCalls++; throw new Error('Nie powinno zostać wywołane'); },
+    checkSub: async () => { checkCalls++; throw new Error('Nie powinno zostać wywołane'); },
     manageRolesPermission: 32,
   });
   const stats = await blocked(() => {});
   assert.equal(stats.errors, 1);
   assert.equal(stats.checked, 0);
+  assert.equal(workerCalls, 0);
+  assert.equal(checkCalls, 0);
 });
 
 test('równoległe wywołanie synchronizacji jest pomijane', async () => {
