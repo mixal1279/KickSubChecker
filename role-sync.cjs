@@ -49,6 +49,27 @@ function isTransientWorkerError(error) {
   return codes.has(String(error.code || '')) || codes.has(String(error.cause?.code || ''));
 }
 
+async function applyRoleMutation({ mutate, fetchFreshMember, roleId, desiredHasRole }) {
+  try {
+    await mutate();
+    return { status: 'applied' };
+  } catch (error) {
+    // Discord can apply the mutation while its response is lost. Verify via a
+    // fresh REST read before deciding whether the next full reconcile must retry.
+    if (!isTransientDiscordError(error)) throw error;
+    try {
+      const member = await fetchFreshMember();
+      const hasRole = Boolean(member?.roles?.cache?.has(roleId));
+      if (hasRole === desiredHasRole) {
+        return { status: 'applied_after_timeout', member, error };
+      }
+      return { status: 'unconfirmed', member, error };
+    } catch (verificationError) {
+      return { status: 'unconfirmed', error, verificationError };
+    }
+  }
+}
+
 function isFatalWorkerError(error) {
   const status = Number(error?.status ?? error?.statusCode ?? error?.httpStatus);
   return status === 401 || status === 403;
@@ -97,4 +118,4 @@ function isSameLinkedAccount(snapshot, current) {
   return Boolean(snapshotUsername && currentUsername && snapshotUsername === currentUsername);
 }
 
-module.exports = { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, isFatalDiscordError, isFatalWorkerError, getTransientSyncFailure, getFatalSyncFailure };
+module.exports = { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, isFatalDiscordError, isFatalWorkerError, getTransientSyncFailure, getFatalSyncFailure, applyRoleMutation };
