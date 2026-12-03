@@ -9,7 +9,7 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
-const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError } = require('./role-sync.cjs');
+const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError } = require('./role-sync.cjs');
 const { CommandCooldowns } = require('./command-cooldowns.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
@@ -80,10 +80,18 @@ async function workerRequest(route, options = {}) {
     const text = await response.text();
     let body;
     try { body = text ? JSON.parse(text) : {}; } catch { body = { message: text }; }
-    if (!response.ok) throw new Error(body.error || body.message || `Worker zwrócił HTTP ${response.status}`);
+    if (!response.ok) {
+      const error = new Error(body.error || body.message || `Worker zwrócił HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
     return body;
   } catch (error) {
-    if (error.name === 'AbortError') throw new Error('Przekroczono limit czasu połączenia z Workerem.');
+    if (error.name === 'AbortError') {
+      const timeoutError = new Error('Przekroczono limit czasu połączenia z Workerem.');
+      timeoutError.code = 'ETIMEDOUT';
+      throw timeoutError;
+    }
     throw error;
   } finally { clearTimeout(timeout); }
 }
@@ -112,6 +120,7 @@ async function syncRoles(logFn = console.log) {
   syncRunning = true;
   const stats = { checked: 0, added: 0, removed: 0, errors: 0 };
   let discordUnavailable = false;
+  let workerUnavailable = false;
   try {
     const config = loadConfig();
     if (!config.guildId || !config.roleId) {
@@ -154,7 +163,15 @@ async function syncRoles(logFn = console.log) {
           }
           throw memberResult.reason;
         }
-        if (dataResult.status === 'rejected') throw dataResult.reason;
+        if (dataResult.status === 'rejected') {
+          if (isTransientWorkerError(dataResult.reason)) {
+            workerUnavailable = true;
+            stats.errors++;
+            logFn(`Przerwano synchronizację: Cloudflare Worker jest chwilowo niedostępny (${dataResult.reason.message}).`);
+            break;
+          }
+          throw dataResult.reason;
+        }
         const data = dataResult.value;
         // Force a REST refresh: after a timeout, Discord may have applied the previous
         // mutation even though the bot never received its response. Never trust stale cache.
@@ -195,10 +212,19 @@ async function syncRoles(logFn = console.log) {
         } else if (status === 'unknown') {
           logFn(`Pominięto zmianę roli dla ${username}: brak wiarygodnych danych o subskrypcji.`);
         }
-      } catch (error) { stats.errors++; logFn(`Błąd synchronizacji ${username}: ${error.message}`); }
+      } catch (error) {
+        if (isTransientWorkerError(error)) {
+          workerUnavailable = true;
+          stats.errors++;
+          logFn(`Przerwano synchronizację: Cloudflare Worker jest chwilowo niedostępny (${error.message}).`);
+          break;
+        }
+        stats.errors++;
+        logFn(`Błąd synchronizacji ${username}: ${error.message}`);
+      }
     }
     // Nie odbieramy ról użytkownikom bez połączenia konta.
-    if (discordUnavailable) logFn('Pozostałe konta zostaną sprawdzone przy następnej synchronizacji.');
+    if (discordUnavailable || workerUnavailable) logFn('Pozostałe konta zostaną sprawdzone przy następnej synchronizacji.');
     logFn(`Synchronizacja: sprawdzono ${stats.checked}, nadano ${stats.added}, zdjęto ${stats.removed}, błędów ${stats.errors}.`);
     return stats;
   } catch (error) {
