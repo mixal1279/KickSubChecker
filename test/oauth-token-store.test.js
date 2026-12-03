@@ -12,6 +12,7 @@ function utworzMagazyn() {
   const webhookiKV = new Map();
   let tokenyWlasciciela = null;
   let generacjaOAuth = null;
+  let generacjaCommitted = null;
   let stanCutoveru = null;
   let stanGlobalnyCutoveru = null;
   let tabelaTokenowUtworzona = false;
@@ -21,6 +22,7 @@ function utworzMagazyn() {
       const q = tekst.replace(/\\s+/g, ' ').trim().toUpperCase();
       if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX')) {
         if (q.includes('OAUTH_CREDENTIALS')) tabelaTokenowUtworzona = true;
+        if (q.includes('OAUTH_COMMITTED_GENERATION')) generacjaCommitted ??= 0;
         return { toArray: () => [] };
       }
       if (q.startsWith('DELETE FROM KV_WEBHOOK_EVENTS')) {
@@ -117,6 +119,21 @@ function utworzMagazyn() {
       if (q.startsWith('SELECT GENERATION FROM OAUTH_GENERATION')) {
         return { toArray: () => generacjaOAuth == null ? [] : [{ generation: generacjaOAuth }] };
       }
+      if (q.startsWith('INSERT INTO OAUTH_COMMITTED_GENERATION')) {
+        if (q.includes('SELECT 1, GENERATION FROM OAUTH_GENERATION')) {
+          generacjaCommitted = Math.max(generacjaCommitted ?? 0, generacjaOAuth ?? 0);
+        } else {
+          generacjaCommitted = Math.max(generacjaCommitted ?? 0, Number(args[0]) || 0);
+        }
+        return { toArray: () => [] };
+      }
+      if (q.startsWith('SELECT GENERATION FROM OAUTH_COMMITTED_GENERATION')) {
+        return { toArray: () => generacjaCommitted == null ? [] : [{ generation: generacjaCommitted }] };
+      }
+      if (q.startsWith('UPDATE OAUTH_COMMITTED_GENERATION')) {
+        generacjaCommitted = Math.max(generacjaCommitted ?? 0, Number(args[0]) || 0);
+        return { toArray: () => [] };
+      }
       if (q.startsWith('SELECT BROADCASTER_ID, BACKEND FROM CUTOVER_REGISTRY')) {
         return { toArray: () => stanGlobalnyCutoveru ? [{ ...stanGlobalnyCutoveru }] : [] };
       }
@@ -141,7 +158,10 @@ function utworzMagazyn() {
         return { toArray: () => tokenyWlasciciela ? [{ ...tokenyWlasciciela }] : [] };
       }
       if (q.startsWith('INSERT INTO OAUTH_CREDENTIALS (ID, ACCESS_TOKEN, REFRESH_TOKEN, EXPIRES_AT) VALUES (1, ?, ?, ?) ON CONFLICT(ID) DO NOTHING')) {
-        if (!tokenyWlasciciela) tokenyWlasciciela = { access_token: args[0], refresh_token: args[1], expires_at: args[2] };
+        if (!tokenyWlasciciela) {
+          tokenyWlasciciela = { access_token: args[0], refresh_token: args[1], expires_at: args[2] };
+          return { toArray: () => [{ id: 1 }] };
+        }
         return { toArray: () => [] };
       }
       if (q.startsWith('INSERT INTO OAUTH_CREDENTIALS (ID, ACCESS_TOKEN, REFRESH_TOKEN, EXPIRES_AT) VALUES (1, ?, ?, ?) ON CONFLICT(ID) DO UPDATE SET')) {
@@ -259,6 +279,7 @@ function utworzMagazyn() {
         const kopiaWebhookiKV = structuredClone([...webhookiKV.entries()]);
         const kopiaTokenow = structuredClone(tokenyWlasciciela);
         const kopiaGeneracjiOAuth = generacjaOAuth;
+        const kopiaGeneracjiCommitted = generacjaCommitted;
         const kopiaCutoveru = structuredClone(stanCutoveru);
         const kopiaGlobalnegoCutoveru = structuredClone(stanGlobalnyCutoveru);
         try { return fn(); } catch (error) {
@@ -274,6 +295,7 @@ function utworzMagazyn() {
           for (const [klucz, wartosc] of kopiaWebhookiKV) webhookiKV.set(klucz, wartosc);
           tokenyWlasciciela = kopiaTokenow;
           generacjaOAuth = kopiaGeneracjiOAuth;
+          generacjaCommitted = kopiaGeneracjiCommitted;
           stanCutoveru = kopiaCutoveru;
           stanGlobalnyCutoveru = kopiaGlobalnegoCutoveru;
           throw error;
@@ -612,6 +634,44 @@ test('spóźniony właściciel lease nie może zapisać tokenów po przejęciu b
   } finally {
     Date.now = zegar;
   }
+});
+
+test('niezweryfikowany nowszy start OAuth nie blokuje starszego poprawnego callbacka', async () => {
+  const { magazyn } = utworzMagazyn();
+  const starsza = await magazyn.nowaGeneracjaOAuth();
+  const nowsza = await magazyn.nowaGeneracjaOAuth();
+  assert.ok(nowsza > starsza);
+  const tokens = { access_token: 'verified-access', refresh_token: 'verified-refresh', expires_at: Date.now() + 120_000 };
+  assert.equal(await magazyn.zapiszTokeny(tokens, starsza), true);
+  assert.deepEqual(await magazyn.pobierzTokeny(), tokens);
+});
+
+test('starszy callback nie nadpisuje nowszej zatwierdzonej autoryzacji', async () => {
+  const { magazyn } = utworzMagazyn();
+  const starsza = await magazyn.nowaGeneracjaOAuth();
+  const nowsza = await magazyn.nowaGeneracjaOAuth();
+  const nowe = { access_token: 'new-access', refresh_token: 'new-refresh', expires_at: Date.now() + 120_000 };
+  const stare = { access_token: 'old-access', refresh_token: 'old-refresh', expires_at: Date.now() + 60_000 };
+  assert.equal(await magazyn.zapiszTokeny(nowe, nowsza), true);
+  assert.equal(await magazyn.zapiszTokeny(stare, starsza), false);
+  assert.deepEqual(await magazyn.pobierzTokeny(), nowe);
+});
+
+test('refresh przesuwa committed fence i odrzuca callback rozpoczęty przed rotacją', async () => {
+  const { magazyn } = utworzMagazyn();
+  const pierwsze = { access_token: 'access-v1', refresh_token: 'refresh-v1', expires_at: Date.now() + 60_000 };
+  await magazyn.zainicjujTokeny(pierwsze);
+  const pending = await magazyn.nowaGeneracjaOAuth();
+  const lease = await magazyn.zarezerwujBlokade('broadcaster', 20_000);
+  assert.ok(lease);
+  const refreshed = { access_token: 'access-v2', refresh_token: 'refresh-v2', expires_at: Date.now() + 120_000 };
+  assert.equal(await magazyn.zapiszOdswiezoneTokeny(refreshed, lease, 'refresh-v1'), true);
+  assert.equal(await magazyn.zapiszTokeny({ access_token: 'stale', refresh_token: 'stale', expires_at: Date.now() + 60_000 }, pending), false);
+  const next = await magazyn.nowaGeneracjaOAuth();
+  assert.ok(next > pending);
+  const latest = { access_token: 'access-v3', refresh_token: 'refresh-v3', expires_at: Date.now() + 180_000 };
+  assert.equal(await magazyn.zapiszTokeny(latest, next), true);
+  assert.deepEqual(await magazyn.pobierzTokeny(), latest);
 });
 
 test('zapis tokenów odrzuca nieprawidłowe dane', async () => {
