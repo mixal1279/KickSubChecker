@@ -189,26 +189,37 @@ Wypełnić dopiero podczas przyszłej, jawnie zatwierdzonej operacji:
 
 ### Odczyt konfiguracji produkcyjnej — 2026-12-03
 
-Odczyt Cloudflare wykonany podczas audytu wykazał następujący stan. To obserwacja konfiguracji, nie zmiana zasobów:
+Odczyt wykonany bez zmian zasobów przez Cloudflare API. Nie pobierano ani nie ujawniano wartości sekretów; sprawdzono wyłącznie ich nazwy i typy.
 
 | Element | Stan odczytany | Wniosek |
 |---|---|---|
-| Worker produkcyjny `kick-auth` | `REDIRECT_URI=https://api.kicksubchecker.pl/callback` | URI zgodne z domeną API |
-| Binding D1 `DB` | brak | wymagany przed wdrożeniem przygotowawczym |
-| Binding Durable Object `OAUTH_TOKENS` | brak | wymagany przed wdrożeniem przygotowawczym |
-| Secret `ADMIN_API_SECRET` | brak | wymagany przed użyciem endpointów administracyjnych |
-| D1 `kick-sub-checker` | istnieje, ale nie ma pełnego schematu migracji `0001–0007`; brak tabel migratora i kolumn lease webhooków | **nie uruchamiać migratora ani cutoveru** |
-| `wrangler.toml` w branchu | deklaruje `DB`, `OAUTH_TOKENS` i `D1_ENABLED=false` | plik opisuje konfigurację docelową; nie dowodzi, że bindingi istnieją już w produkcji |
+| Worker kick-auth | istnieje; ostatnia modyfikacja 2026-12-03T16:42:55Z | właściwy zasób do dalszej weryfikacji |
+| Binding KV SUBS_KV | istnieje i wskazuje namespace 3d5621842e7c4dacb40095ba32311616 | zgodny z wrangler.toml |
+| Binding D1 DB | brak | Worker produkcyjny nie może używać docelowej bazy |
+| Binding Durable Object OAUTH_TOKENS | brak | ścieżki OAuth, limitów i koordynacji wymagające DO nie są gotowe |
+| Sekrety | istnieją BOT_API_SECRET i KICK_CLIENT_SECRET; ADMIN_API_SECRET brak | endpointy administracyjne nie są gotowe |
+| Pozostałe bindingi | KICK_CLIENT_ID i REDIRECT_URI są plain-text; REDIRECT_URI wskazuje https://api.kicksubchecker.pl/callback | redirect zgodny z domeną API |
+| Zmienne Workera | brak skonfigurowanych vars; nie ma KICK_BROADCASTER_ID, D1_ENABLED ani MIGRATION_WRITE_FREEZE | live config nie odpowiada docelowemu wrangler.toml; broadcaster ID musi być potwierdzony przed wdrożeniem |
+| D1 kick-sub-checker | istnieje pod ID 8130d703-3197-41c4-b480-5dabdbf062a7; tabele biznesowe istnieją | sama obecność bazy nie oznacza gotowości |
+| Migracja D1 0006 | brak indeksu idx_subscriptions_kick_user_id_expiry | migracja 0006 nie jest zastosowana |
+| Migracja D1 0007 | webhook_events nie ma kolumn lease_token i lease_expires_at_ms | migracja 0007 nie jest zastosowana |
+| Zasoby nazwane staging | istnieją Worker kick-auth-staging, D1 kick-sub-checker-staging i KV KICK_SUB_CHECKER_STAGING | pozostają poza zakresem; nie były używane ani modyfikowane |
 
-**Status: NO-GO.** Nie wykonywać deployu, migracji SQL, importu KV ani zmiany flagi `D1_ENABLED` na podstawie samego pliku `wrangler.toml`. Najpierw należy uzgodnić zasoby i przygotować kompletną konfigurację Workera, a następnie uzyskać osobną zgodę na wdrożenie przygotowawcze. Nie zakładać, że brakujące bindingi lub sekret zostaną bezpiecznie uzupełnione samym audytem.
+**Status: NO-GO.** Produkcyjny Worker ma obecnie tylko binding KV. Brak DB, Durable Object i ADMIN_API_SECRET, a produkcyjny schemat D1 nie ma co najmniej migracji 0006 i 0007. Nie wykonywać deployu, migracji SQL, importu KV ani zmiany zmiennych produkcyjnych na podstawie samego pliku wrangler.toml.
 
+Przed wdrożeniem przygotowawczym trzeba:
+1. potwierdzić KICK_BROADCASTER_ID=78095619 względem autoryzowanego konta właściciela i istniejącego stanu KV;
+2. uzgodnić i podpiąć DB oraz OAUTH_TOKENS do właściwego Workera;
+3. utworzyć osobny ADMIN_API_SECRET i zachować rozdział sekretów;
+4. wykonać backup D1 i zastosować brakujące migracje 0006–0007 w kontrolowanym oknie;
+5. sprawdzić, czy produkcyjny Worker może bezpiecznie otrzymać nowy kod DO bez utraty aktywnych linków OAuth.
+
+Zasoby staging istnieją w koncie Cloudflare, ale użytkownik nie wyraził zgody na ich użycie; nie traktować ich jako środowiska przetestowanego ani nie wykonywać na nich operacji w ramach tego zadania.
 
 - PR #1: otwarty, niescalony.
-- HEAD i CI: przed każdą przyszłą operacją odczytać aktualny SHA i najnowszy workflow run bezpośrednio z PR. Historyczne wyniki CI nie zastępują zielonego CI dla dokładnego commitu zatwierdzonego do cutoveru.
-- Status audytu i wynik CI: potwierdzić ponownie dla dokładnego SHA zatwierdzonego do operacji; ten runbook nie nadaje automatycznej zgody na cutover.
-- Staging: niedostępny i nieuruchamiany.
-- Produkcyjny deploy / migracja / zmiana `D1_ENABLED`: niewykonane.
+- HEAD i CI: sprawdzać dla dokładnego SHA przed każdą przyszłą operacją. Historyczne wyniki CI nie zastępują zielonego CI dla zatwierdzonego commitu.
+- Produkcyjny deploy / migracja / zmiana D1_ENABLED: niewykonane.
 - Prawdziwe operacje webhooków Kick: niewykonane.
-- KV i D1: niezmieniane przez tę pracę.
+- Produkcyjne KV i D1: odczytane bez wykonywania zapisów.
 
 Ten dokument nie stanowi zgody na cutover. Produkcyjna operacja wymaga osobnej, jawnej decyzji.
