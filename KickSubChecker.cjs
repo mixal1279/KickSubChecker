@@ -9,7 +9,7 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
-const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError } = require('./role-sync.cjs');
+const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, getTransientSyncFailure } = require('./role-sync.cjs');
 const { CommandCooldowns } = require('./command-cooldowns.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
@@ -153,24 +153,25 @@ async function syncRoles(logFn = console.log) {
           checkSub(username, kickUserId || null),
           guild.members.fetch({ user: discordId, force: true }),
         ]);
+        // Inspect both outcomes before treating an absent Discord member as a
+        // harmless unlink from the guild. Otherwise a simultaneous Worker outage
+        // could be hidden by the Unknown Member branch and retried for every link.
+        const transientFailure = getTransientSyncFailure(dataResult, memberResult);
+        if (transientFailure) {
+          stats.errors++;
+          if (transientFailure.dependency === 'worker') {
+            workerUnavailable = true;
+            logFn(`Przerwano synchronizację: Cloudflare Worker jest chwilowo niedostępny (${transientFailure.error.message}).`);
+          } else {
+            discordUnavailable = true;
+            logFn(`Przerwano synchronizację: Discord API jest chwilowo niedostępne (${transientFailure.error.message}).`);
+          }
+          break;
+        }
+        if (dataResult.status === 'rejected') throw dataResult.reason;
         if (memberResult.status === 'rejected') {
           if (isUnknownGuildMemberError(memberResult.reason)) continue; // Użytkownik nie należy już do serwera.
-          if (isTransientDiscordError(memberResult.reason)) {
-            discordUnavailable = true;
-            stats.errors++;
-            logFn(`Przerwano synchronizację: Discord API jest chwilowo niedostępne (${memberResult.reason.message}).`);
-            break;
-          }
           throw memberResult.reason;
-        }
-        if (dataResult.status === 'rejected') {
-          if (isTransientWorkerError(dataResult.reason)) {
-            workerUnavailable = true;
-            stats.errors++;
-            logFn(`Przerwano synchronizację: Cloudflare Worker jest chwilowo niedostępny (${dataResult.reason.message}).`);
-            break;
-          }
-          throw dataResult.reason;
         }
         const data = dataResult.value;
         // Force a REST refresh: after a timeout, Discord may have applied the previous
