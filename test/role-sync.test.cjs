@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const {
   resolveSubscriptionStatus,
   decideRoleAction,
+  isStatusStillCurrent,
   isSameLinkedAccount,
   isUnknownGuildMemberError,
 } = require('../role-sync.cjs');
@@ -87,4 +88,15 @@ test('brak członka na serwerze jest odróżniany od błędu API Discorda', () =
   assert.equal(isUnknownGuildMemberError({ code: 500 }), false);
   assert.equal(isUnknownGuildMemberError({ status: 404 }), false);
   assert.equal(isUnknownGuildMemberError(new Error('network timeout')), false);
+});
+
+
+test('świeży status subskrypcji musi potwierdzić nadanie i odebranie roli', () => {
+  assert.equal(isStatusStillCurrent('add', 'active'), true);
+  assert.equal(isStatusStillCurrent('add', 'inactive'), false);
+  assert.equal(isStatusStillCurrent('add', 'unknown'), false);
+  assert.equal(isStatusStillCurrent('remove', 'inactive'), true);
+  assert.equal(isStatusStillCurrent('remove', 'active'), false);
+  assert.equal(isStatusStillCurrent('remove', 'unknown'), false);
+  assert.equal(isStatusStillCurrent('none', 'active'), false);
 });
