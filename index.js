@@ -1819,31 +1819,54 @@ async function handleApi(request, env) {
     });
   }
   if (url.pathname === '/api/links') {
+    const allowedParams = new Set(['limit', 'cursor']);
+    if ([...url.searchParams.keys()].some((key) => !allowedParams.has(key))) {
+      return json({ error: 'invalid_query_parameter' }, 400);
+    }
+    const limitRaw = url.searchParams.get('limit') || '100';
+    const limit = Number(limitRaw);
+    const cursor = url.searchParams.get('cursor') || null;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100
+      || (cursor !== null && (cursor.length > 2048 || !cursor))) {
+      return json({ error: 'invalid_pagination' }, 400);
+    }
     const repo = repozytorium(env);
     if (repo) {
       const broadcasterId = await pobierzBroadcasterId(env);
-      const links = [];
-      let afterDiscordUserId = '';
-      while (true) {
-        const page = await repo.pobierzPowiazania({
-          broadcasterId, limit: 1000, afterDiscordUserId,
-        });
-        links.push(...page.map((record) => ({ discord_id: record.discord_user_id, username: record.kick_username, kick_user_id: record.kick_user_id })));
-        if (page.length < 1000) break;
-        afterDiscordUserId = page[page.length - 1].discord_user_id;
-      }
-      return json({ links });
+      const page = await repo.pobierzPowiazania({
+        broadcasterId, limit: limit + 1, afterDiscordUserId: cursor || '',
+      });
+      const hasMore = page.length > limit;
+      const visible = hasMore ? page.slice(0, limit) : page;
+      return json({
+        links: visible.map((record) => ({
+          discord_id: record.discord_user_id,
+          username: record.kick_username,
+          kick_user_id: record.kick_user_id,
+        })),
+        next_cursor: hasMore ? visible[visible.length - 1].discord_user_id : null,
+      });
     }
-    const links = []; let cursor;
-    do {
-      const page = await env.SUBS_KV.list({ prefix: 'link:discord:', cursor, limit: 1000 });
-      for (const key of page.keys) {
-        const record = await env.SUBS_KV.get(key.name, 'json');
-        if (record?.discord_id && record?.username) links.push({ discord_id: record.discord_id, username: record.username, kick_user_id: record.kick_user_id || null });
+    const page = await env.SUBS_KV.list({
+      prefix: 'link:discord:',
+      cursor: cursor || undefined,
+      limit,
+    });
+    if (!page || !Array.isArray(page.keys) || typeof page.list_complete !== 'boolean') {
+      return json({ error: 'invalid_kv_page' }, 503, { 'Retry-After': '10' });
+    }
+    const links = [];
+    for (const key of page.keys) {
+      const record = await env.SUBS_KV.get(key.name, 'json');
+      if (record?.discord_id && record?.username) {
+        links.push({
+          discord_id: record.discord_id,
+          username: record.username,
+          kick_user_id: record.kick_user_id || null,
+        });
       }
-      cursor = page.list_complete ? undefined : page.cursor;
-    } while (cursor);
-    return json({ links });
+    }
+    return json({ links, next_cursor: page.list_complete ? null : page.cursor });
   }
   return json({ error: 'not_found' }, 404);
 }
