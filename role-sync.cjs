@@ -49,6 +49,16 @@ function isTransientWorkerError(error) {
   return codes.has(String(error.code || '')) || codes.has(String(error.cause?.code || ''));
 }
 
+function getTransientSyncFailure(dataResult, memberResult) {
+  if (dataResult?.status === 'rejected' && isTransientWorkerError(dataResult.reason)) {
+    return { dependency: 'worker', error: dataResult.reason };
+  }
+  if (memberResult?.status === 'rejected' && isTransientDiscordError(memberResult.reason)) {
+    return { dependency: 'discord', error: memberResult.reason };
+  }
+  return null;
+}
+
 function isUnknownGuildMemberError(error) {
   const code = Number(error?.code ?? error?.rawError?.code);
   return code === 10007; // Discord API: Unknown Member (user left the guild).
@@ -66,4 +76,4 @@ function isSameLinkedAccount(snapshot, current) {
   return Boolean(snapshotUsername && currentUsername && snapshotUsername === currentUsername);
 }
 
-module.exports = { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError };
+module.exports = { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, getTransientSyncFailure };
