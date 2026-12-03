@@ -22,9 +22,11 @@ function utworzMagazyn() {
         if (q.includes('OAUTH_CREDENTIALS')) tabelaTokenowUtworzona = true;
         return { toArray: () => [] };
       }
-      if (q.startsWith("DELETE FROM KV_WEBHOOK_EVENTS WHERE EXPIRES_AT_MS <= ? AND STATUS != 'PROCESSING'")) {
+      if (q.startsWith('DELETE FROM KV_WEBHOOK_EVENTS WHERE EXPIRES_AT_MS <= ?')) {
         for (const [id, row] of webhookiKV) {
-          if (row.expires_at_ms <= args[0] && row.status !== 'processing') webhookiKV.delete(id);
+          const expired = row.expires_at_ms <= args[0];
+          const staleProcessing = row.status === 'processing' && row.lease_expires_at_ms <= args[1];
+          if (expired && (row.status !== 'processing' || staleProcessing)) webhookiKV.delete(id);
         }
         return { toArray: () => [] };
       }
@@ -253,7 +255,7 @@ function utworzMagazyn() {
     },
   };
   const magazyn = new OAuthTokenStore(ctx, {});
-  return { magazyn, dane, pobierzAlarm: () => alarm, czyTabelaTokenow: () => tabelaTokenowUtworzona };
+  return { magazyn, dane, webhookiKV, pobierzAlarm: () => alarm, czyTabelaTokenow: () => tabelaTokenowUtworzona };
 }
 
 const token = 'AbCdEfGhIjKlMnOpQrStUvWx';
@@ -610,6 +612,39 @@ test('zuzyj nie zwraca danych, jeśli lease wygasł przed zatwierdzeniem', async
       return zakoncz(...args);
     };
     assert.equal(await magazyn.zuzyj(token, 'oauth-state'), null);
+  } finally {
+    Date.now = zegar;
+  }
+});
+
+
+test('retencja usuwa wygasłe, porzucone webhooki processing, ale nie aktywne lease', async () => {
+  const { magazyn, webhookiKV } = utworzMagazyn();
+  const zegar = Date.now;
+  const teraz = zegar();
+  Date.now = () => teraz;
+  try {
+    webhookiKV.set('abandoned-expired', {
+      event_type: 'channel.subscription.new',
+      status: 'processing',
+      lease_token: 'expired-lease',
+      lease_expires_at_ms: teraz - 1,
+      expires_at_ms: teraz - 1,
+    });
+    webhookiKV.set('abandoned-retained', {
+      event_type: 'channel.subscription.new',
+      status: 'processing',
+      lease_token: 'retained-lease',
+      lease_expires_at_ms: teraz - 1,
+      expires_at_ms: teraz + 60_000,
+    });
+    const result = await magazyn.przejmijWebhookKV({
+      eventId: 'fresh-retention-event',
+      eventType: 'channel.subscription.new',
+    });
+    assert.equal(result.status, 'acquired');
+    assert.equal(webhookiKV.has('abandoned-expired'), false);
+    assert.equal(webhookiKV.has('abandoned-retained'), true);
   } finally {
     Date.now = zegar;
   }
