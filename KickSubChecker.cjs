@@ -140,6 +140,13 @@ async function syncRoles(logFn = console.log) {
           if (action === 'add') {
             await member.roles.add(role, 'Aktywna subskrypcja Kick'); stats.added++;
           } else {
+            // The first status read may become stale while the link is revalidated.
+            // Re-read subscription state immediately before revoking the role.
+            const latestStatus = resolveSubscriptionStatus(await checkSub(username, kickUserId || null));
+            if (latestStatus !== 'inactive') {
+              logFn(`Pominięto zdjęcie roli dla ${username}: status subskrypcji zmienił się lub jest nieznany.`);
+              continue;
+            }
             await member.roles.remove(role, 'Potwierdzony brak aktywnej subskrypcji Kick'); stats.removed++;
           }
         } else if (status === 'unknown') {
