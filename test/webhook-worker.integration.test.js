@@ -213,7 +213,7 @@ test('odnawia lease KV przed zapisem subskrypcji', async () => {
     eventId: '01TESTLEASEHEARTBEAT000000001',
   }), env);
   assert.equal(response.status, 200);
-  assert.equal(renewals, 0, 'Mały event nie wymaga odnowienia lease w pętli.');
+  assert.equal(renewals, 1, 'Lease jest weryfikowany przed pierwszym zapisem.');
   assert.ok(env.zapisy.some((entry) => entry.klucz === 'sub:testsubscriber'));
 });
 
@@ -331,7 +331,7 @@ test('KV gift renewuje lease blokowo, a nie dla każdego odbiorcy', async () => 
     },
   }), env);
   assert.equal(response.status, 200);
-  assert.equal(renewals, 1);
+  assert.equal(renewals, 2, 'Jedno odnowienie przed pierwszym zapisem i jedno po 15 odbiorcach.');
 });
 
 test('ponowne użycie nicku Kick nie przenosi starego entitlement na nowe ID', async () => {
@@ -641,7 +641,7 @@ test('webhook z identycznym expires_at nie nadpisuje metadanych ani indeksu po K
   assert.equal(original.source, 'channel.subscription.renewal');
 });
 
-test('starszy webhook uzupełnia brakujące Kick User ID bez cofania daty subskrypcji', async () => {
+test('webhook nie przypisuje historycznego rekordu tylko na podstawie ponownie użytego nicku', async () => {
   const env = utworzEnv();
   const nowszeWygasniecie = new Date(Date.now() + 30 * 86400_000).toISOString();
   const starszeWygasniecie = new Date(Date.now() + 10 * 86400_000).toISOString();
@@ -665,11 +665,11 @@ test('starszy webhook uzupełnia brakujące Kick User ID bez cofania daty subskr
   assert.equal(response.status, 200);
   const poNicku = await env.SUBS_KV.get('sub:historicuser', 'json');
   const poId = await env.SUBS_KV.get('sub:user_id:987654322', 'json');
-  assert.equal(poNicku.user_id, '987654322');
+  assert.equal(poNicku.user_id, '');
   assert.equal(poNicku.expires_at, nowszeWygasniecie);
   assert.equal(poNicku.source, 'channel.subscription.renewal');
   assert.equal(poId.user_id, '987654322');
-  assert.equal(poId.expires_at, nowszeWygasniecie);
+  assert.equal(poId.expires_at, starszeWygasniecie);
 });
 
 test('KV odrzuca cały gift webhook z choć jednym niepoprawnym odbiorcą', async () => {
