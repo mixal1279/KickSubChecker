@@ -47,8 +47,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           D1_TEST_DATABASE_ID: ${{ secrets.D1_TEST_DATABASE_ID }}
         run: npm test
-      - name: Uruchom syntetyczne testy webhooków
+      - name: Testuj syntetyczne webhooki backendu repozytorium
         run: npm run test:webhooks
+      - name: Testuj bezpośrednio kandydata produkcyjnego KV
+        run: npm run test:candidate-webhooks
       - name: Audytuj zablokowane zależności
         run: npm audit --audit-level=moderate
       - name: Testuj Durable Objects w runtime workerd
@@ -78,3 +80,5 @@ jobs:
         run: npm test
       - name: Uruchom syntetyczne testy webhooków
         run: npm run test:webhooks
+      - name: Testuj bezpośrednio kandydata produkcyjnego KV
+        run: npm run test:candidate-webhooks
