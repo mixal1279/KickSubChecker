@@ -17,6 +17,16 @@ function magazynTokenow(env, token) {
   }
   return env.OAUTH_TOKENS.getByName(`token-${token[0]}`);
 }
+
+function magazynLinkowKV(env, broadcasterId) {
+  if (!env.OAUTH_TOKENS || typeof env.OAUTH_TOKENS.getByName !== 'function') {
+    throw new Error('Brak bindingu OAUTH_TOKENS — wymagane wdrożenie migracji Durable Object.');
+  }
+  if (typeof broadcasterId !== 'string' || !/^[0-9]{1,32}$/.test(broadcasterId)) {
+    throw new Error('Nieprawidłowy ID kanału dla blokady powiązań KV.');
+  }
+  return env.OAUTH_TOKENS.getByName(`links-${broadcasterId}`);
+}
 async function zapiszTokenJednorazowy(env, token, typ, dane) {
   return magazynTokenow(env, token).zapisz(token, typ, dane, Date.now() + TOKEN_TTL_MS);
 }
@@ -583,12 +593,60 @@ async function handleCallback(request, env) {
           throw error;
         }
       } else {
-        const previous = await env.SUBS_KV.get(`link:discord:${pending.discord_id}`, 'json');
-        const existing = await env.SUBS_KV.get(`link:kick:${username}`, 'json');
-        if (existing && existing.discord_id !== pending.discord_id) return text('To konto Kick jest już połączone z innym kontem Discord. Skontaktuj się z administratorem.', 409);
-        if (previous?.username && previous.username.toLowerCase() !== username) await env.SUBS_KV.delete(`link:kick:${previous.username.toLowerCase()}`);
-        await env.SUBS_KV.put(`link:discord:${pending.discord_id}`, JSON.stringify(record));
-        await env.SUBS_KV.put(`link:kick:${username}`, JSON.stringify(record));
+        // KV nie oferuje transakcji ani compare-and-set. Wspólna blokada DO
+        // serializuje wszystkie relinkowania tego kanału, a indeks po Kick ID
+        // zapobiega duplikatom mimo zmiany nicku.
+        const linkStore = magazynLinkowKV(env, await pobierzBroadcasterId(env));
+        const lockId = await linkStore.zarezerwujBlokade('account-links', 30_000);
+        if (!lockId) return text('Łączenie kont jest chwilowo zajęte. Spróbuj ponownie za chwilę.', 503, { 'Retry-After': '2' });
+        try {
+          const discordKey = `link:discord:${pending.discord_id}`;
+          const kickIdKey = `link:kick-id:${user.user_id}`;
+          const kickNameKey = `link:kick:${username}`;
+          const previous = await env.SUBS_KV.get(discordKey, 'json');
+          const [existingById, existingByName] = await Promise.all([
+            env.SUBS_KV.get(kickIdKey, 'json'),
+            env.SUBS_KV.get(kickNameKey, 'json'),
+          ]);
+
+          if (existingById && existingById.discord_id !== pending.discord_id) {
+            // Po przerwanym relinkowaniu indeks może wskazywać poprzednie konto.
+            // Jest nieaktualny tylko wtedy, gdy jego rekord Discord wskazuje już inne Kick ID.
+            const indexedOwner = await env.SUBS_KV.get(`link:discord:${existingById.discord_id}`, 'json');
+            if (!indexedOwner || String(indexedOwner.kick_user_id || '') === String(user.user_id)) {
+              return text('To konto Kick jest już połączone z innym kontem Discord. Skontaktuj się z administratorem.', 409);
+            }
+            await env.SUBS_KV.delete(kickIdKey);
+          }
+
+          if (existingByName && existingByName.discord_id !== pending.discord_id) {
+            const oldKickId = existingByName.kick_user_id == null ? null : String(existingByName.kick_user_id);
+            // Nick bez stabilnego ID to legacy wpis: konflikt rozstrzygamy zachowawczo.
+            if (oldKickId === null || oldKickId === String(user.user_id)) {
+              return text('Ten nick Kick jest już powiązany z innym kontem Discord. Skontaktuj się z administratorem.', 409);
+            }
+            // Nick mógł zostać zwolniony i ponownie przydzielony przez Kick.
+          }
+
+          if (previous?.kick_user_id && String(previous.kick_user_id) !== String(user.user_id)) {
+            const oldIdKey = `link:kick-id:${previous.kick_user_id}`;
+            const oldIdRecord = await env.SUBS_KV.get(oldIdKey, 'json');
+            if (oldIdRecord?.discord_id === pending.discord_id) await env.SUBS_KV.delete(oldIdKey);
+          }
+          if (previous?.username && previous.username.toLowerCase() !== username) {
+            const oldNameKey = `link:kick:${previous.username.toLowerCase()}`;
+            const oldNameRecord = await env.SUBS_KV.get(oldNameKey, 'json');
+            if (oldNameRecord?.discord_id === pending.discord_id) await env.SUBS_KV.delete(oldNameKey);
+          }
+
+          await env.SUBS_KV.put(discordKey, JSON.stringify(record));
+          await env.SUBS_KV.put(kickIdKey, JSON.stringify(record));
+          await env.SUBS_KV.put(kickNameKey, JSON.stringify(record));
+        } finally {
+          await linkStore.zwolnijBlokade('account-links', lockId).catch((error) => {
+            console.error('Nie udało się zwolnić blokady powiązań KV:', error.message);
+          });
+        }
         // Zweryfikowane OAuth może bezpiecznie uzupełnić ID historycznej subskrypcji.
         await uzupelnijIdSubskrypcjiPoNickuKV(env, {
           kickUserId: user.user_id, kickUsername: username,
