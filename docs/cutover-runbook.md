@@ -187,6 +187,22 @@ Wypełnić dopiero podczas przyszłej, jawnie zatwierdzonej operacji:
 
 ## Aktualny stan przygotowania
 
+### Odczyt konfiguracji produkcyjnej — 2026-12-03
+
+Odczyt Cloudflare wykonany podczas audytu wykazał następujący stan. To obserwacja konfiguracji, nie zmiana zasobów:
+
+| Element | Stan odczytany | Wniosek |
+|---|---|---|
+| Worker produkcyjny `kick-auth` | `REDIRECT_URI=https://api.kicksubchecker.pl/callback` | URI zgodne z domeną API |
+| Binding D1 `DB` | brak | wymagany przed wdrożeniem przygotowawczym |
+| Binding Durable Object `OAUTH_TOKENS` | brak | wymagany przed wdrożeniem przygotowawczym |
+| Secret `ADMIN_API_SECRET` | brak | wymagany przed użyciem endpointów administracyjnych |
+| D1 `kick-sub-checker` | istnieje, ale nie ma pełnego schematu migracji `0001–0007`; brak tabel migratora i kolumn lease webhooków | **nie uruchamiać migratora ani cutoveru** |
+| `wrangler.toml` w branchu | deklaruje `DB`, `OAUTH_TOKENS` i `D1_ENABLED=false` | plik opisuje konfigurację docelową; nie dowodzi, że bindingi istnieją już w produkcji |
+
+**Status: NO-GO.** Nie wykonywać deployu, migracji SQL, importu KV ani zmiany flagi `D1_ENABLED` na podstawie samego pliku `wrangler.toml`. Najpierw należy uzgodnić zasoby i przygotować kompletną konfigurację Workera, a następnie uzyskać osobną zgodę na wdrożenie przygotowawcze. Nie zakładać, że brakujące bindingi lub sekret zostaną bezpiecznie uzupełnione samym audytem.
+
+
 - PR #1: otwarty, niescalony.
 - HEAD i CI: przed każdą przyszłą operacją odczytać aktualny SHA i najnowszy workflow run bezpośrednio z PR. Historyczne wyniki CI nie zastępują zielonego CI dla dokładnego commitu zatwierdzonego do cutoveru.
 - Status audytu i wynik CI: potwierdzić ponownie dla dokładnego SHA zatwierdzonego do operacji; ten runbook nie nadaje automatycznej zgody na cutover.
