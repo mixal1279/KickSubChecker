@@ -40,14 +40,16 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
               wywolania.push({ typ: 'run', sql, args });
               if (sql.includes('INSERT INTO channels')) return { success: true, meta: { changes: 1 } };
               if (sql.includes('INSERT INTO migration_runs')) {
-                const [broadcasterId, leaseToken, expiry, started, updated, current, tokenPowtorzony] = args;
+                const [broadcasterId, leaseToken, leaseMs, started, updated, tokenPowtorzony] = args;
+                const now = Date.now();
+                const expiry = now + leaseMs;
                 if (!stan) {
                   stan = { broadcaster_id: broadcasterId, status: 'running', phase: fazaPoczatkowa, cursor: null, counts_json: fazaPoczatkowa === 'subscriptions' ? JSON.stringify({ links_seen: 1, links_valid: 1, links_imported: 1, links_skipped: 0, links_conflicts: 0 }) : '{}', lease_token: leaseToken, lease_expires_at_ms: expiry, started_at_ms: started, updated_at_ms: updated };
                   return { success: true, meta: { changes: 1 } };
                 }
                 if (stan.status !== 'completed' && (
                   stan.lease_expires_at_ms == null
-                  || stan.lease_expires_at_ms <= current
+                  || stan.lease_expires_at_ms <= now
                   || stan.lease_token === tokenPowtorzony
                 )) {
                   stan.lease_token = leaseToken;
@@ -62,9 +64,10 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
                   bladCheckpointRaz = false;
                   throw new Error('symulowana awaria checkpointu');
                 }
-                const [phase, cursor, counts, expiry, updated, broadcasterId, leaseToken, current] = args;
-                if (!stan || stan.broadcaster_id !== broadcasterId || stan.status !== 'running' || stan.lease_token !== leaseToken || stan.lease_expires_at_ms <= current) return { success: true, meta: { changes: 0 } };
-                Object.assign(stan, { phase, cursor, counts_json: counts, lease_expires_at_ms: expiry, updated_at_ms: updated });
+                const [phase, cursor, counts, leaseMs, broadcasterId, leaseToken] = args;
+                const now = Date.now();
+                if (!stan || stan.broadcaster_id !== broadcasterId || stan.status !== 'running' || stan.lease_token !== leaseToken || stan.lease_expires_at_ms <= now) return { success: true, meta: { changes: 0 } };
+                Object.assign(stan, { phase, cursor, counts_json: counts, lease_expires_at_ms: now + leaseMs, updated_at_ms: now });
                 return { success: true, meta: { changes: 1 } };
               }
               if (sql.includes('UPDATE migration_runs SET status = \'completed\'')) {
@@ -72,9 +75,10 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
                   bladFinalizacjiRaz = false;
                   throw new Error('symulowana awaria finalizacji');
                 }
-                const [completed, updated, broadcasterId, leaseToken, current] = args;
-                if (!stan || stan.broadcaster_id !== broadcasterId || stan.lease_token !== leaseToken || stan.lease_expires_at_ms <= current) return { success: true, meta: { changes: 0 } };
-                Object.assign(stan, { status: 'completed', phase: 'completed', cursor: null, lease_token: null, lease_expires_at_ms: null, completed_at_ms: completed, updated_at_ms: updated });
+                const [broadcasterId, leaseToken] = args;
+                const now = Date.now();
+                if (!stan || stan.broadcaster_id !== broadcasterId || stan.lease_token !== leaseToken || stan.lease_expires_at_ms <= now) return { success: true, meta: { changes: 0 } };
+                Object.assign(stan, { status: 'completed', phase: 'completed', cursor: null, lease_token: null, lease_expires_at_ms: null, completed_at_ms: now, updated_at_ms: now });
                 return { success: true, meta: { changes: 1 } };
               }
               if (sql.includes('UPDATE migration_runs SET lease_token = NULL')) {
@@ -112,10 +116,12 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
         throw new Error('symulowana awaria D1 batch');
       }
       if (polecenia.length === 2 && polecenia[0].sql.includes('INSERT INTO channels') && polecenia[1].sql.includes('INSERT INTO migration_runs')) {
-        const [kanalId, nick, created, updated, sprawdzKanal, current, tokenNowy] = polecenia[0].args;
-        const aktywny = stan && stan.status === 'running' && stan.lease_expires_at_ms > current && stan.lease_token !== tokenNowy;
+        const [kanalId, nick, created, updated, sprawdzKanal, tokenNowy] = polecenia[0].args;
+        const now = Date.now();
+        const aktywny = stan && stan.broadcaster_id === sprawdzKanal && stan.status === 'running' && stan.lease_expires_at_ms > now && stan.lease_token !== tokenNowy;
         if (!aktywny) wywolania.push({ typ: 'channel_upsert', kanalId, nick });
-        const [broadcasterId, leaseToken, expiry, started, changed, now, tokenAgain] = polecenia[1].args;
+        const [broadcasterId, leaseToken, leaseMs, started, changed, tokenAgain] = polecenia[1].args;
+        const expiry = now + leaseMs;
         let zmiany = 0;
         if (!aktywny && (!stan || stan.status !== 'completed') && (!stan || stan.lease_expires_at_ms == null || stan.lease_expires_at_ms <= now || stan.lease_token === tokenAgain)) {
           if (!stan) stan = { broadcaster_id: broadcasterId, status: 'running', phase: fazaPoczatkowa, cursor: cursorPoczatkowy, counts_json: countsJson ?? (fazaPoczatkowa === 'subscriptions' ? JSON.stringify({ links_seen: 1, links_valid: 1, links_imported: 1, links_skipped: 0, links_conflicts: 0 }) : '{}'), lease_token: leaseToken, lease_expires_at_ms: expiry, started_at_ms: started, updated_at_ms: changed };
@@ -128,6 +134,12 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
         stan && stan.broadcaster_id === broadcasterId && stan.status === 'running'
         && stan.lease_token === leaseToken && stan.lease_expires_at_ms > Date.now()
       );
+      const snapshot = {
+        rekordy: new Map([...rekordy].map(([key, value]) => [key, { ...value }])),
+        subskrypcjeD1: new Map([...subskrypcjeD1].map(([key, value]) => [key, { ...value }])),
+        markery: new Set(markery),
+      };
+      try {
       for (const polecenie of polecenia) {
         if (polecenie.sql.includes('INSERT INTO account_links')) {
           const [broadcasterId, discordId, kickId, username, linkedAt, updatedAt, leaseBroadcaster, leaseToken] = polecenie.args;
@@ -152,10 +164,13 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
           const link = rekordy.get(checkBroadcaster + '|' + discordId);
           if (link?.kickId === kickId && leaseAktywny(leaseBroadcaster, leaseToken)) markery.add('links|' + sourceKey);
         } else if (polecenie.sql.includes('INSERT OR IGNORE INTO migration_items') && polecenie.sql.includes("'subscriptions'")) {
+          const [broadcasterId, sourceKey, importedAt, checkBroadcaster, subscriberKey, leaseBroadcaster, leaseToken] = polecenie.args;
+          if (subskrypcjeD1.has(checkBroadcaster + '|' + subscriberKey) && leaseAktywny(leaseBroadcaster, leaseToken)) markery.add('subscriptions|' + sourceKey);
+        } else if (polecenie.sql.includes("SELECT ?, '__LEASE_LOST__'")) {
           const [broadcasterId, sourceKey, importedAt, leaseBroadcaster, leaseToken] = polecenie.args;
-          if (leaseAktywny(leaseBroadcaster, leaseToken)) markery.add('subscriptions|' + sourceKey);
+          if (!leaseAktywny(leaseBroadcaster, leaseToken)) throw new Error('CHECK constraint failed: phase');
         } else if (polecenie.sql.includes('INSERT INTO subscriptions')) {
-          const [broadcasterId, subscriberKey, kickId, , , username, expiry, source, , , , leaseBroadcaster, leaseToken] = polecenie.args;
+          const [broadcasterId, subscriberKey, kickId, , , username, expiry, source, , leaseBroadcaster, leaseToken] = polecenie.args;
           if (leaseAktywny(leaseBroadcaster, leaseToken)) subskrypcjeD1.set(broadcasterId + '|' + subscriberKey, { kickId, username, expiry, source });
         } else if (polecenie.sql.includes('SELECT CASE WHEN EXISTS')) {
           continue;
@@ -163,17 +178,25 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
           throw new Error('Nieobsługiwane SQL batch: ' + polecenie.sql);
         }
       }
+      } catch (error) {
+        rekordy.clear(); for (const [key, value] of snapshot.rekordy) rekordy.set(key, value);
+        subskrypcjeD1.clear(); for (const [key, value] of snapshot.subskrypcjeD1) subskrypcjeD1.set(key, value);
+        markery.clear(); for (const marker of snapshot.markery) markery.add(marker);
+        throw error;
+      }
       return polecenia.map((polecenie) => {
         const wynik = { success: true, meta: { changes: 1 }, results: [] };
         if (polecenie.sql.includes('SELECT CASE WHEN EXISTS')) {
           const args = polecenie.args;
           const lease = leaseAktywny(args[0], args[1]);
           const phase = polecenie.sql.includes("phase = 'links'") ? 'links' : 'subscriptions';
-          const sourceKey = phase === 'links' ? args[5] : args[3];
+          const sourceKey = phase === 'links' ? args[5] : args[4];
+          const subscriptionMatches = phase !== 'subscriptions'
+            || subskrypcjeD1.has(args[0] + '|' + args[2]);
           const linkMatches = phase !== 'links'
             || rekordy.get(args[4] + '|' + args[2])?.kickId === args[3];
           wynik.results = [{
-            imported: lease && markery.has(phase + '|' + sourceKey) && linkMatches ? 1 : (lease ? 0 : -1),
+            imported: lease && markery.has(phase + '|' + sourceKey) && linkMatches && subscriptionMatches ? 1 : (lease ? 0 : -1),
           }];
         }
         return wynik;
