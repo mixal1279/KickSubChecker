@@ -274,6 +274,28 @@ test('legacy OAuth zapisuje stabilny broadcaster ID w stanie callbacka', async (
   assert.equal(pending.dane.expected_broadcaster_id, '123456789');
 });
 
+test('/api/link/start ogranicza generowanie linków dla jednego konta Discord', async () => {
+  const env = utworzEnv();
+  env.BOT_API_SECRET = 'test-bot-secret';
+  const createRequest = () => new Request('https://worker.test/api/link/start', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-bot-secret',
+      'Content-Type': 'application/json',
+      'CF-Connecting-IP': '203.0.113.11',
+    },
+    body: JSON.stringify({ discord_id: '123456789012345678' }),
+  });
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const response = await worker.fetch(createRequest(), env);
+    assert.equal(response.status, 200);
+  }
+  const blocked = await worker.fetch(createRequest(), env);
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get('Retry-After'), '600');
+  assert.equal(env.zdarzenia.filter((event) => event.operacja === 'zapisz-state').length, 5);
+});
+
 test('/ljay-live ogranicza próby autoryzacji z jednego adresu IP', async () => {
   const env = utworzEnv();
   for (let attempt = 0; attempt < 5; attempt++) {
