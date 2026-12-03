@@ -9,6 +9,7 @@ function makeHarness({
   statuses = [{ status: 'active' }, { status: 'active' }],
   initialRoles = [],
   workerFailure = null,
+  linksFailure = null,
   memberFailure = null,
   currentLink = null,
   linkPages = null,
@@ -41,6 +42,7 @@ function makeHarness({
   const workerRequest = async (route) => {
     calls.worker.push(route);
     if (route.startsWith('/api/links')) {
+      if (linksFailure) throw linksFailure;
       const url = new URL(route, 'https://worker.test');
       const cursor = url.searchParams.get('cursor') || '';
       if (linkPages) return linkPages[cursor] || { links: [], next_cursor: null };
@@ -68,6 +70,18 @@ function makeHarness({
   });
   return { run, calls, roleSet };
 }
+
+test('awaria listy powiązań jest raportowana jako awaria Workera, nie Discorda', async () => {
+  const h = makeHarness({
+    linksFailure: Object.assign(new Error('Worker links endpoint unavailable'), { status: 503 }),
+  });
+  const messages = [];
+  const stats = await h.run((message) => messages.push(message));
+  assert.equal(stats.errors, 1);
+  assert.equal(stats.checked, 0);
+  assert.ok(messages.some((message) => message.includes('Cloudflare Worker')));
+  assert.equal(messages.some((message) => message.includes('Discord API')), false);
+});
 
 test('synchronizacja pobiera wszystkie strony powiązań bez pomijania kont', async () => {
   const first = [
