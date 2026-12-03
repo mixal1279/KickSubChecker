@@ -49,11 +49,32 @@ function isTransientWorkerError(error) {
   return codes.has(String(error.code || '')) || codes.has(String(error.cause?.code || ''));
 }
 
+function isFatalWorkerError(error) {
+  const status = Number(error?.status ?? error?.statusCode ?? error?.httpStatus);
+  return status === 401 || status === 403;
+}
+
+function isFatalDiscordError(error) {
+  const status = Number(error?.status ?? error?.statusCode ?? error?.httpStatus);
+  const code = Number(error?.code ?? error?.rawError?.code);
+  return status === 401 || status === 403 || code === 50001 || code === 50013;
+}
+
 function getTransientSyncFailure(dataResult, memberResult) {
   if (dataResult?.status === 'rejected' && isTransientWorkerError(dataResult.reason)) {
     return { dependency: 'worker', error: dataResult.reason };
   }
   if (memberResult?.status === 'rejected' && isTransientDiscordError(memberResult.reason)) {
+    return { dependency: 'discord', error: memberResult.reason };
+  }
+  return null;
+}
+
+function getFatalSyncFailure(dataResult, memberResult) {
+  if (dataResult?.status === 'rejected' && isFatalWorkerError(dataResult.reason)) {
+    return { dependency: 'worker', error: dataResult.reason };
+  }
+  if (memberResult?.status === 'rejected' && isFatalDiscordError(memberResult.reason)) {
     return { dependency: 'discord', error: memberResult.reason };
   }
   return null;
@@ -76,4 +97,4 @@ function isSameLinkedAccount(snapshot, current) {
   return Boolean(snapshotUsername && currentUsername && snapshotUsername === currentUsername);
 }
 
-module.exports = { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, getTransientSyncFailure };
+module.exports = { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, isFatalDiscordError, isFatalWorkerError, getTransientSyncFailure, getFatalSyncFailure };
