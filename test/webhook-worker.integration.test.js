@@ -463,15 +463,31 @@ test('odrzuca nieobsługiwaną wersję eventu mimo poprawnego podpisu', async ()
   assert.equal(env.zapisy.length, 0);
 });
 
-test('odrzuca zmieniony podpis i stary timestamp', async () => {
+test('odrzuca zmieniony podpis i stary timestamp, a refresh klucza nie wychodzi do sieci', async () => {
   const env = utworzEnv();
-  const zlyPodpis = await worker.fetch(await utworzZadanie(env, { podpisZmieniony: true }), env);
-  assert.equal(zlyPodpis.status, 401);
+  await env.SUBS_KV.delete('kick:public_key:refresh_cooldown');
+  const realFetch = globalThis.fetch;
+  let refreshes = 0;
+  globalThis.fetch = async (url) => {
+    assert.equal(String(url), 'https://api.kick.com/public/v1/public-key');
+    refreshes++;
+    return new Response(JSON.stringify({ public_key: pem }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  try {
+    const zlyPodpis = await worker.fetch(await utworzZadanie(env, { podpisZmieniony: true }), env);
+    assert.equal(zlyPodpis.status, 401);
+    assert.equal(refreshes, 1);
 
-  const staryCzas = new Date(Date.now() - 6 * 60_000).toISOString();
-  const staryEvent = await worker.fetch(await utworzZadanie(env, { timestamp: staryCzas }), env);
-  assert.equal(staryEvent.status, 401);
-  assert.equal(env.zapisy.filter(({ klucz }) => klucz.startsWith('sub:')).length, 0);
+    const staryCzas = new Date(Date.now() - 6 * 60_000).toISOString();
+    const staryEvent = await worker.fetch(await utworzZadanie(env, { timestamp: staryCzas }), env);
+    assert.equal(staryEvent.status, 401);
+    assert.equal(refreshes, 1, 'timestamp jest odrzucany przed kolejnym fetch klucza');
+    assert.equal(env.zapisy.filter(({ klucz }) => klucz.startsWith('sub:')).length, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('duplikat eventu jest potwierdzany bez ponownego zapisu', async () => {
