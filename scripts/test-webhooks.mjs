@@ -1,6 +1,7 @@
 import '../test/setup.js';
 import assert from 'node:assert/strict';
 import worker from '../index.js';
+import { createWebhookCoordinator } from '../test/helpers/webhook-coordinator.js';
 
 const broadcasterId = '123456789';
 const eventSubscriptionIds = {
@@ -8,7 +9,6 @@ const eventSubscriptionIds = {
   'channel.subscription.renewal': '01JABCDEF0123456789ABCDE02',
   'channel.subscription.gifts': '01JABCDEF0123456789ABCDE03',
 };
-const eventState = new Map();
 const stored = new Map();
 const writes = [];
 
@@ -40,69 +40,8 @@ globalThis.fetch = async (input) => {
 stored.set('config:broadcaster_id', broadcasterId);
 stored.set('kick:webhook:subscription_ids', JSON.stringify(eventSubscriptionIds));
 
-function createCoordinator() {
-  let subscriptionLock = null;
-  return {
-    async zarezerwujBlokade(name, _leaseMs) {
-      if (name !== 'subscriptions' || subscriptionLock) return null;
-      subscriptionLock = crypto.randomUUID();
-      return subscriptionLock;
-    },
-    async odnówBlokade(name, lockId, _leaseMs) {
-      return name === 'subscriptions' && subscriptionLock === lockId;
-    },
-    async zwolnijBlokade(name, lockId) {
-      if (name !== 'subscriptions' || subscriptionLock !== lockId) return false;
-      subscriptionLock = null;
-      return true;
-    },
-    async przejmijWebhookKV({ eventId, eventType }) {
-      const existing = eventState.get(eventId);
-      if (existing && existing.eventType !== eventType) return { status: 'conflict' };
-      if (existing?.status === 'processed') return { status: 'processed' };
-      if (existing?.status === 'processing') return { status: 'processing' };
-      const leaseToken = crypto.randomUUID();
-      eventState.set(eventId, { eventType, status: 'processing', leaseToken });
-      return { status: 'acquired', leaseToken };
-    },
-    async odnówWebhookKV({ eventId, leaseToken }) {
-      const current = eventState.get(eventId);
-      return Boolean(current && current.status === 'processing' && current.leaseToken === leaseToken);
-    },
-    async zakonczWebhookKV({ eventId, leaseToken }) {
-      const current = eventState.get(eventId);
-      if (!current || current.status !== 'processing' || current.leaseToken !== leaseToken) return false;
-      current.status = 'processed';
-      current.leaseToken = null;
-      return true;
-    },
-    async oznaczWebhookKVNieudany({ eventId, leaseToken }) {
-      const current = eventState.get(eventId);
-      if (!current || current.status !== 'processing' || current.leaseToken !== leaseToken) return false;
-      current.status = 'failed';
-      current.leaseToken = null;
-      return true;
-    },
-  };
-}
-
-const coordinator = createCoordinator();
-function createPublicKeyCoordinator() {
-  let lock = null;
-  return {
-    async zarezerwujBlokade(name, _leaseMs) {
-      if (name !== 'public-key' || lock) return null;
-      lock = crypto.randomUUID();
-      return lock;
-    },
-    async zwolnijBlokade(name, lockId) {
-      if (name !== 'public-key' || lock !== lockId) return false;
-      lock = null;
-      return true;
-    },
-  };
-}
-const publicKeyCoordinator = createPublicKeyCoordinator();
+const coordinator = createWebhookCoordinator();
+const publicKeyCoordinator = createWebhookCoordinator();
 const env = {
   D1_ENABLED: 'false',
   KICK_BROADCASTER_ID: broadcasterId,
