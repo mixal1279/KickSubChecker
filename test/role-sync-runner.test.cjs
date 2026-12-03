@@ -41,6 +41,7 @@ function makeHarness({
     calls.worker.push(route);
     if (route === '/api/links') return { links };
     if (route.startsWith('/api/link?discord_id=')) {
+      if (typeof currentLink === 'function') return currentLink(calls.checks);
       return currentLink || links.find((item) => item.discord_id === decodeURIComponent(route.split('=')[1])) || null;
     }
     throw new Error(`Unexpected Worker route: ${route}`);
@@ -93,6 +94,19 @@ test('status, który zmienił się przed mutacją, blokuje nadanie roli', async 
   const h = makeHarness({ statuses: [{ status: 'active' }, { status: 'inactive' }] });
   const stats = await h.run(() => {});
   assert.equal(stats.added, 0);
+  assert.equal(h.calls.adds, 0);
+  assert.equal(h.roleSet.has('subscriber-role'), false);
+});
+
+test('zmiana konta podczas ostatniego sprawdzenia subskrypcji blokuje nadanie roli', async () => {
+  const h = makeHarness({
+    currentLink: (checks) => checks >= 2
+      ? { discord_id: '12345678901234567', username: 'viewer', kick_user_id: '11111' }
+      : { discord_id: '12345678901234567', username: 'viewer', kick_user_id: '98765' },
+  });
+  const stats = await h.run(() => {});
+  assert.equal(stats.added, 0);
+  assert.equal(h.calls.checks, 2);
   assert.equal(h.calls.adds, 0);
   assert.equal(h.roleSet.has('subscriber-role'), false);
 });
