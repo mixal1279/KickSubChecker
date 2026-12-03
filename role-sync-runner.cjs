@@ -112,14 +112,16 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
           const action = decideRoleAction(status, hasRole);
 
           if (action === 'add' || action === 'remove') {
-            const currentLink = await workerRequest(`/api/link?discord_id=${encodeURIComponent(discordId)}`);
-            if (!isSameLinkedAccount(link, currentLink)) {
-              logFn(`Pominięto zmianę roli dla ${username}: konto Kick zostało zmienione lub odłączone podczas synchronizacji.`);
-              continue;
-            }
             const latestStatus = resolveSubscriptionStatus(await checkSub(username, kickUserId || null));
             if (!isStatusStillCurrent(action, latestStatus)) {
               logFn(`Pominięto zmianę roli dla ${username}: status subskrypcji zmienił się lub jest nieznany.`);
+              continue;
+            }
+            // Ostatni odczyt tożsamości wykonujemy bezpośrednio przed mutacją,
+            // aby ograniczyć okno wyścigu przy równoczesnym przepięciu konta Kick.
+            const currentLink = await workerRequest(`/api/link?discord_id=${encodeURIComponent(discordId)}`);
+            if (!isSameLinkedAccount(link, currentLink)) {
+              logFn(`Pominięto zmianę roli dla ${username}: konto Kick zostało zmienione lub odłączone podczas synchronizacji.`);
               continue;
             }
             const mutation = await applyRoleMutation({
