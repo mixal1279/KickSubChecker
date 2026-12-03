@@ -166,6 +166,13 @@ function utworzMagazyn() {
         blokady.set(nazwa, { reservation_id: id, lease_until: leaseDo });
         return { toArray: () => [{ lock_name: nazwa }] };
       }
+      if (q.startsWith('UPDATE OAUTH_LOCKS')) {
+        const [leaseUntil, nazwa, id, teraz] = args;
+        const obecna = blokady.get(nazwa);
+        if (!obecna || obecna.reservation_id !== id || obecna.lease_until <= teraz) return { toArray: () => [] };
+        obecna.lease_until = leaseUntil;
+        return { toArray: () => [{ lock_name: nazwa }] };
+      }
       if (q.startsWith('DELETE FROM OAUTH_LOCKS')) {
         const [nazwa, id] = args;
         const obecna = blokady.get(nazwa);
@@ -465,6 +472,24 @@ test('blokada odświeżania dopuszcza tylko jednego właściciela', async () => 
   assert.equal(await magazyn.zwolnijBlokade('broadcaster', 'obcy-token'), false);
   assert.equal(await magazyn.zwolnijBlokade('broadcaster', wlasciciel), true);
   assert.ok(await magazyn.zarezerwujBlokade('broadcaster', 20_000));
+});
+
+test('odnowienie blokady wymaga aktywnego właściciela i przedłuża lease', async () => {
+  const { magazyn } = utworzMagazyn();
+  const zegar = Date.now;
+  let teraz = zegar();
+  Date.now = () => teraz;
+  try {
+    const id = await magazyn.zarezerwujBlokade('account-links', 5_000);
+    assert.ok(id);
+    assert.equal(await magazyn.odnówBlokade('account-links', id, 30_000), true);
+    assert.equal(await magazyn.odnówBlokade('account-links', 'obcy-token', 30_000), false);
+    teraz += 5_001;
+    assert.equal(await magazyn.odnówBlokade('account-links', id, 30_000), true);
+    assert.equal(await magazyn.zwolnijBlokade('account-links', id), true);
+  } finally {
+    Date.now = zegar;
+  }
 });
 
 test('wygasła blokada odświeżania może zostać bezpiecznie przejęta', async () => {
