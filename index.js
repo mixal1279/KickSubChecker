@@ -28,6 +28,28 @@ function magazynLinkowKV(env, broadcasterId) {
   return env.OAUTH_TOKENS.getByName(`links-${broadcasterId}`);
 }
 
+async function sprawdzLimitZadan(env, identity, bucket, limit, windowMs) {
+  if (typeof identity !== 'string' || !identity || identity.length > 256
+    || typeof bucket !== 'string' || !/^[a-z0-9_-]{1,32}$/.test(bucket)) {
+    throw new TypeError('Nieprawidłowa tożsamość lub zakres limitu żądań.');
+  }
+  if (!env.OAUTH_TOKENS || typeof env.OAUTH_TOKENS.getByName !== 'function') {
+    return { allowed: false, retryAfterSeconds: 60, unavailable: true };
+  }
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+  const identityHash = base64UrlEncode(digest);
+  const store = env.OAUTH_TOKENS.getByName(`rate-limit-${identityHash[0]}`);
+  if (!store || typeof store.consumujLimitZadania !== 'function') {
+    return { allowed: false, retryAfterSeconds: 60, unavailable: true };
+  }
+  const result = await store.consumujLimitZadania(`${identityHash}:${bucket}`, limit, windowMs);
+  return {
+    allowed: result?.allowed === true,
+    retryAfterSeconds: result?.allowed === true ? 0 : Math.max(1, Math.ceil((result?.retryAfterMs || 60_000) / 1000)),
+    unavailable: false,
+  };
+}
+
 async function uzupelnijIndeksIdKickKV(env, broadcasterId, odnówBlokade) {
   const markerKey = `link:index-ready:${broadcasterId}`;
   if (await env.SUBS_KV.get(markerKey) === '1') return;
@@ -1165,6 +1187,10 @@ async function handleApi(request, env) {
       return json({ error: 'invalid_discord_id' }, 400);
     }
     const discordId = body.discord_id;
+    const rateLimit = await sprawdzLimitZadan(env, `discord:${discordId}`, 'link-start', 5, 10 * 60_000);
+    if (!rateLimit.allowed) {
+      return json({ error: rateLimit.unavailable ? 'rate_limit_unavailable' : 'rate_limited' }, rateLimit.unavailable ? 503 : 429, { 'Retry-After': String(rateLimit.retryAfterSeconds) });
+    }
     const linkToken = randomString(32);
     await zapiszTokenJednorazowy(env, linkToken, 'link-start', { discord_id: discordId, created_at: Date.now() });
     return json({ url: `${url.origin}/authorize?${new URLSearchParams({ link_token: linkToken })}` });
@@ -1760,6 +1786,14 @@ function previewPage() {
 async function handleLjayLive(request, env) {
   if (zapisyZamrozone(env)) return odpowiedzZamrozenia();
   if (request.method !== 'GET') return text('Method Not Allowed', 405, { Allow: 'GET' });
+  const clientIp = request.headers.get('CF-Connecting-IP');
+  if (!clientIp || clientIp.length > 64) {
+    return text('Nie można zweryfikować źródła żądania.', 503, { 'Retry-After': '60' });
+  }
+  const rateLimit = await sprawdzLimitZadan(env, `ip:${clientIp}`, 'ljay-live', 5, 60_000);
+  if (!rateLimit.allowed) {
+    return text(rateLimit.unavailable ? 'Limit żądań jest chwilowo niedostępny.' : 'Zbyt wiele prób autoryzacji. Spróbuj ponownie za chwilę.', rateLimit.unavailable ? 503 : 429, { 'Retry-After': String(rateLimit.retryAfterSeconds) });
+  }
   const configuredId = String(env.KICK_BROADCASTER_ID || '').trim();
   const storedId = await env.SUBS_KV.get('config:broadcaster_id');
   if ((configuredId && !/^[0-9]{1,32}$/.test(configuredId))
