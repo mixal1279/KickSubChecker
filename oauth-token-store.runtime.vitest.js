@@ -25,6 +25,7 @@ describe("OAuthTokenStore — runtime workerd i SQLite", () => {
       "oauth_generation",
       "oauth_locks",
       "oauth_tokens",
+      "request_rate_limits",
     ]);
     await expect(stub.pobierzTokeny()).resolves.toBeNull();
     await expect(stub.pobierzGlobalnyStanCutoveru()).resolves.toBeNull();
@@ -487,5 +488,22 @@ describe("OAuthTokenStore — runtime workerd i SQLite", () => {
     expect(wyniki.filter(Boolean)).toHaveLength(1);
     const zapisane = await stub.pobierzTokeny();
     expect(kandydaci).toContainEqual(zapisane);
+  });
+});
+
+
+describe("OAuthTokenStore — rate limiting", () => {
+  it("atomowo ogranicza żądania i resetuje licznik po oknie", async () => {
+    const stub = utworzStub("rate-limit");
+    const key = "abcdefghijklmnopqrstuvwx:ljay-live";
+
+    await expect(stub.consumujLimitZadania(key, 2, 60_000))
+      .resolves.toEqual({ allowed: true, retryAfterMs: 0 });
+    await expect(stub.consumujLimitZadania(key, 2, 60_000))
+      .resolves.toEqual({ allowed: true, retryAfterMs: 0 });
+    const blocked = await stub.consumujLimitZadania(key, 2, 60_000);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.retryAfterMs).toBeGreaterThan(0);
+    expect(blocked.retryAfterMs).toBeLessThanOrEqual(60_000);
   });
 });
