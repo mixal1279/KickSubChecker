@@ -6,7 +6,9 @@ import worker from '../index.js';
 const workerUrl = 'https://worker.test/api/admin/migrate-kv';
 
 function utworzEnv(overrides = {}) {
+  const tokenWrites = [];
   return {
+    tokenWrites,
     KICK_BROADCASTER_ID: '123456789',
     SUBS_KV: {
       async get(key) { return key === 'config:broadcaster_id' ? '123456789' : null; },
@@ -23,6 +25,14 @@ function utworzEnv(overrides = {}) {
           return {
             async pobierzStanCutoveru() { return null; },
             async oznaczCutoverD1() { return true; },
+          };
+        }
+        if (nazwa.startsWith('token-')) {
+          return {
+            async zapisz(token, typ, dane, wygasaAt) {
+              tokenWrites.push({ token, typ, dane, wygasaAt });
+              return true;
+            },
           };
         }
         return {};
@@ -94,15 +104,21 @@ test('sekret bota nie pozwala rejestrować webhooków Kick', async () => {
   assert.deepEqual(await response.json(), { error: 'unauthorized' });
 });
 
-test('ADMIN_API_SECRET autoryzuje tworzenie linku OAuth właściciela', async () => {
+test('ADMIN_API_SECRET autoryzuje tworzenie linku OAuth właściciela i zapisuje owner-start state', async () => {
+  const env = utworzEnv({ ADMIN_API_SECRET: 'admin-secret' });
   const response = await worker.fetch(new Request('https://worker.test/api/owner/start', {
     method: 'POST',
     headers: { Authorization: 'Bearer admin-secret' },
-  }), utworzEnv({ ADMIN_API_SECRET: 'admin-secret' }));
+  }), env);
 
-  // Autoryzacja przechodzi; brak Durable Object zatrzymuje żądanie przed utworzeniem linku.
-  assert.equal(response.status, 500);
-  assert.deepEqual(await response.json(), { error: 'internal_error' });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  const ownerToken = new URL(body.url).searchParams.get('owner_token');
+  assert.ok(ownerToken);
+  assert.equal(env.tokenWrites.length, 1);
+  assert.equal(env.tokenWrites[0].token, ownerToken);
+  assert.equal(env.tokenWrites[0].typ, 'owner-start');
+  assert.ok(env.tokenWrites[0].wygasaAt > Date.now());
 });
 
 test('migrator odrzuca nieobsługiwane parametry query', async () => {
