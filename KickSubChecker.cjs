@@ -9,7 +9,7 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
-const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientWorkerError, isFatalDiscordError, isFatalWorkerError, getTransientSyncFailure, getFatalSyncFailure, applyRoleMutation } = require('./role-sync.cjs');
+const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildError, isUnknownRoleError, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, isFatalDiscordError, isFatalWorkerError, getTransientSyncFailure, getFatalSyncFailure, applyRoleMutation } = require('./role-sync.cjs');
 const { CommandCooldowns } = require('./command-cooldowns.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
@@ -127,10 +127,10 @@ async function syncRoles(logFn = console.log) {
       logFn('Synchronizacja pominięta: skonfiguruj rolę komendą /config-rola.');
       return stats;
     }
-    const guild = await client.guilds.fetch(config.guildId).catch(() => null);
-    if (!guild) { logFn('Synchronizacja przerwana: bot nie widzi skonfigurowanego serwera.'); stats.errors++; return stats; }
-    const role = await guild.roles.fetch(config.roleId).catch(() => null);
-    if (!role) { logFn('Synchronizacja przerwana: skonfigurowana rola nie istnieje.'); stats.errors++; return stats; }
+    // Do not turn REST failures into null: a timeout/5xx must be distinguishable
+    // from a genuinely deleted or inaccessible Discord resource.
+    const guild = await client.guilds.fetch(config.guildId);
+    const role = await guild.roles.fetch(config.roleId);
     const botMember = await guild.members.fetchMe();
     if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
       logFn('Synchronizacja przerwana: bot nie ma uprawnienia Zarządzanie rolami (Manage Roles).');
@@ -255,7 +255,16 @@ async function syncRoles(logFn = console.log) {
     return stats;
   } catch (error) {
     stats.errors++;
-    logFn(`Synchronizacja przerwana: ${error.message}`);
+    if (isUnknownGuildError(error)) {
+      logFn('Synchronizacja przerwana: skonfigurowany serwer Discord nie istnieje lub bot utracił do niego dostęp (Unknown Guild).');
+    } else if (isUnknownRoleError(error)) {
+      logFn('Synchronizacja przerwana: skonfigurowana rola nie istnieje na serwerze (Unknown Role).');
+    } else if (isTransientDiscordError(error) || isFatalDiscordError(error)) {
+      discordUnavailable = true;
+      logFn(`Synchronizacja przerwana: Discord API jest niedostępne lub odmawia dostępu (${error.message}). Sprawdź stan API, uprawnienia bota i konfigurację serwera.`);
+    } else {
+      logFn(`Synchronizacja przerwana: ${error.message}`);
+    }
     return stats;
   } finally { syncRunning = false; }
 }
