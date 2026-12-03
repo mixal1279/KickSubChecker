@@ -14,4 +14,19 @@ function decideRoleAction(status, hasRole) {
   return 'none';
 }
 
-module.exports = { resolveSubscriptionStatus, decideRoleAction };
+// A role decision is valid only for the Kick account that was checked.
+// If either snapshot has an ID, both IDs must match; username is only a
+// fallback for legacy links that have no ID in either snapshot.
+function isSameLinkedAccount(snapshot, current) {
+  if (!snapshot || typeof snapshot !== 'object' || !current || typeof current !== 'object') return false;
+
+  const snapshotId = String(snapshot.kick_user_id || '').trim();
+  const currentId = String(current.kick_user_id || '').trim();
+  if (snapshotId || currentId) return Boolean(snapshotId && currentId && snapshotId === currentId);
+
+  const snapshotUsername = String(snapshot.username || '').trim().toLowerCase();
+  const currentUsername = String(current.username || '').trim().toLowerCase();
+  return Boolean(snapshotUsername && currentUsername && snapshotUsername === currentUsername);
+}
+
+module.exports = { resolveSubscriptionStatus, decideRoleAction, isSameLinkedAccount };
