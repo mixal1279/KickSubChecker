@@ -622,6 +622,9 @@ test('callback KV przy relinkowaniu usuwa poprzednie indeksy nicku i Kick ID', a
 test('callback KV zachowawczo blokuje kolizję nicku z legacy rekordem bez Kick ID', async () => {
   const env = utworzEnv();
   env.kv.set('config:broadcaster_id', '123456789');
+  env.kv.set('link:discord:123456789012345679', JSON.stringify({
+    discord_id: '123456789012345679', username: 'LegacyName',
+  }));
   env.kv.set('link:kick:legacyname', JSON.stringify({
     discord_id: '123456789012345679', username: 'LegacyName',
   }));
