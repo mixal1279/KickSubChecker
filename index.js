@@ -184,46 +184,88 @@ async function parseJsonResponse(response, label) {
   return data;
 }
 async function fetchKickPublicKey(env, { forceRefresh = false } = {}) {
-  if (!forceRefresh) {
-    const cached = await env.SUBS_KV.get('kick:public_key');
-    if (cached) {
-      try {
-        await importRsaPublicKey(cached);
-        return cached;
-      } catch {
-        // Nie ufamy uszkodzonemu cache; pobieramy świeży klucz z oficjalnego API.
-        await env.SUBS_KV.delete('kick:public_key');
-      }
+  const cacheKey = 'kick:public_key';
+  const cooldownKey = 'kick:public_key:refresh_cooldown';
+  const readCached = async () => {
+    const cached = await env.SUBS_KV.get(cacheKey);
+    if (!cached) return null;
+    try {
+      await importRsaPublicKey(cached);
+      return cached;
+    } catch {
+      await env.SUBS_KV.delete(cacheKey);
+      return null;
     }
+  };
+
+  if (!forceRefresh) {
+    const cached = await readCached();
+    if (cached) return cached;
+  } else if (await env.SUBS_KV.get(cooldownKey)) {
+    const cached = await readCached();
+    if (cached) return cached;
   }
 
-  let lastError;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const response = await fetch(KICK_PUBLIC_KEY_URL, { signal: AbortSignal.timeout(10_000) });
-      if (!response.ok && (response.status === 429 || response.status >= 500) && attempt === 0) {
-        await new Promise(resolve => setTimeout(resolve, 150));
-        continue;
-      }
-      const data = await parseJsonResponse(response, 'Pobieranie klucza publicznego Kick');
-      const pem = data.public_key || data.data?.public_key;
-      if (typeof pem !== 'string' || !/^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KEY-----$/.test(pem.trim())) {
-        throw new Error('Kick API nie zwróciło poprawnego klucza publicznego.');
-      }
-      // Import sprawdza także, czy PEM zawiera poprawny klucz SPKI, nie tylko nagłówek.
-      await importRsaPublicKey(pem);
-      await env.SUBS_KV.put('kick:public_key', pem, { expirationTtl: 3600 });
-      return pem;
-    } catch (error) {
-      lastError = error;
-      if (attempt === 0 && (error.name === 'TypeError' || /HTTP (429|5\d\d)/.test(error.message))) {
-        await new Promise(resolve => setTimeout(resolve, 150));
-        continue;
-      }
-      break;
-    }
+  const coordinator = env.OAUTH_TOKENS?.getByName?.('kick-public-key');
+  if (!coordinator || typeof coordinator.zarezerwujBlokade !== 'function'
+    || typeof coordinator.zwolnijBlokade !== 'function') {
+    throw new Error('Brak Durable Object do koordynacji odświeżania klucza publicznego Kick.');
   }
-  throw lastError || new Error('Nie udało się pobrać klucza publicznego Kick.');
+  const cachedBeforeLock = await env.SUBS_KV.get(cacheKey);
+  const lockId = await coordinator.zarezerwujBlokade('public-key', 30_000);
+  if (!lockId) {
+    // Inny request pobiera właśnie klucz. Poczekaj na jego zapis zamiast
+    // wysyłać równoległe żądanie do Kick API.
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const cached = await readCached();
+      const cooldown = forceRefresh ? await env.SUBS_KV.get(cooldownKey) : null;
+      if (cached && (!forceRefresh || cached !== cachedBeforeLock || cooldown)) return cached;
+    }
+    throw new Error('Odświeżanie klucza publicznego Kick jest już wykonywane.');
+  }
+
+  try {
+    if (forceRefresh) {
+      if (await env.SUBS_KV.get(cooldownKey)) {
+        const cached = await readCached();
+        if (cached) return cached;
+      }
+    } else {
+      const cached = await readCached();
+      if (cached) return cached;
+    }
+
+    let lastError;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await fetch(KICK_PUBLIC_KEY_URL, { signal: AbortSignal.timeout(10_000) });
+        if (!response.ok && (response.status === 429 || response.status >= 500) && attempt === 0) {
+          await new Promise(resolve => setTimeout(resolve, 150));
+          continue;
+        }
+        const data = await parseJsonResponse(response, 'Pobieranie klucza publicznego Kick');
+        const pem = data.public_key || data.data?.public_key;
+        if (typeof pem !== 'string' || !/^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KEY-----$/.test(pem.trim())) {
+          throw new Error('Kick API nie zwróciło poprawnego klucza publicznego.');
+        }
+        await importRsaPublicKey(pem);
+        await env.SUBS_KV.put(cacheKey, pem, { expirationTtl: 3600 });
+        if (forceRefresh) await env.SUBS_KV.put(cooldownKey, '1', { expirationTtl: 60 });
+        return pem;
+      } catch (error) {
+        lastError = error;
+        if (attempt === 0 && (error.name === 'TypeError' || /HTTP (429|5\d\d)/.test(error.message))) {
+          await new Promise(resolve => setTimeout(resolve, 150));
+          continue;
+        }
+        break;
+      }
+    }
+    throw lastError || new Error('Nie udało się pobrać klucza publicznego Kick.');
+  } finally {
+    await coordinator.zwolnijBlokade('public-key', lockId);
+  }
 }
 async function importRsaPublicKey(pem) {
   const body = pem.replace(/-----BEGIN PUBLIC KEY-----/, '').replace(/-----END PUBLIC KEY-----/, '').replace(/\s+/g, '');
@@ -244,11 +286,9 @@ async function verifyWebhookSignature(env, headers, rawBody) {
     let key = await importRsaPublicKey(pem);
     let valid = await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, signature, payload);
 
-    if (!valid && await env.SUBS_KV.get('kick:public_key:refresh_cooldown') === null) {
-      // Rotacja klucza może nastąpić przed wygaśnięciem cache. Ograniczamy
-      // wymuszone odświeżanie do jednego razu na minutę, aby błędne podpisy
-      // nie powodowały lawiny zapytań do API Kick.
-      await env.SUBS_KV.put('kick:public_key:refresh_cooldown', '1', { expirationTtl: 60 });
+    if (!valid) {
+      // Helper serializuje refresh przez Durable Object i respektuje cooldown.
+      // Dzięki temu równoległe webhooki nie odpytują Kick API jednocześnie.
       pem = await fetchKickPublicKey(env, { forceRefresh: true });
       key = await importRsaPublicKey(pem);
       valid = await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, signature, payload);
