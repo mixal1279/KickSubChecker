@@ -19,7 +19,7 @@ function utworzMagazyn() {
   let alarm = null;
   const sql = {
     exec(tekst, ...args) {
-      const q = tekst.replace(/\\s+/g, ' ').trim().toUpperCase();
+      const q = tekst.replace(/\s+/g, ' ').trim().toUpperCase();
       if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX')) {
         if (q.includes('OAUTH_CREDENTIALS')) tabelaTokenowUtworzona = true;
         if (q.includes('OAUTH_COMMITTED_GENERATION')) generacjaCommitted ??= 0;
