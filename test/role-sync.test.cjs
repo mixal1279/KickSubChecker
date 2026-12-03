@@ -7,6 +7,8 @@ const {
   decideRoleAction,
   isStatusStillCurrent,
   isSameLinkedAccount,
+  isUnknownGuildError,
+  isUnknownRoleError,
   isUnknownGuildMemberError,
   isTransientDiscordError,
   isTransientWorkerError,
@@ -88,6 +90,16 @@ test('pojawienie się tylko jednego Kick ID nie jest uznawane za to samo konto',
   ), false);
 });
 
+
+test('brak skonfigurowanego serwera i roli jest odróżniany od awarii REST', () => {
+  assert.equal(isUnknownGuildError({ code: 10004 }), true);
+  assert.equal(isUnknownGuildError({ rawError: { code: 10004 } }), true);
+  assert.equal(isUnknownGuildError({ status: 404 }), false);
+  assert.equal(isUnknownRoleError({ code: 10011 }), true);
+  assert.equal(isUnknownRoleError({ rawError: { code: 10011 } }), true);
+  assert.equal(isUnknownRoleError({ status: 503 }), false);
+  assert.equal(isUnknownRoleError({ code: 50013 }), false);
+});
 
 test('brak członka na serwerze jest odróżniany od błędu API Discorda', () => {
   assert.equal(isUnknownGuildMemberError({ code: 10007 }), true);
