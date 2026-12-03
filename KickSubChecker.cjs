@@ -9,7 +9,7 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
-const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, isFatalDiscordError, isFatalWorkerError, getTransientSyncFailure, getFatalSyncFailure } = require('./role-sync.cjs');
+const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, isFatalDiscordError, isFatalWorkerError, getTransientSyncFailure, getFatalSyncFailure, applyRoleMutation } = require('./role-sync.cjs');
 const { CommandCooldowns } = require('./command-cooldowns.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
@@ -207,20 +207,27 @@ async function syncRoles(logFn = console.log) {
             logFn(`Pominięto zmianę roli dla ${username}: status subskrypcji zmienił się lub jest nieznany.`);
             continue;
           }
-          try {
-            if (action === 'add') {
-              await member.roles.add(role, 'Aktywna subskrypcja Kick'); stats.added++;
-            } else {
-              await member.roles.remove(role, 'Potwierdzony brak aktywnej subskrypcji Kick'); stats.removed++;
-            }
-          } catch (discordError) {
-            if (isTransientDiscordError(discordError) || isFatalDiscordError(discordError)) {
-              discordUnavailable = true;
-              stats.errors++;
-              logFn(`Przerwano synchronizację: Discord API nie przyjęło zmiany roli dla ${username} (${discordError.message}).`);
-              break;
-            }
-            throw discordError;
+          const mutation = await applyRoleMutation({
+            mutate: () => action === 'add'
+              ? member.roles.add(role, 'Aktywna subskrypcja Kick')
+              : member.roles.remove(role, 'Potwierdzony brak aktywnej subskrypcji Kick'),
+            fetchFreshMember: () => guild.members.fetch({ user: discordId, force: true }),
+            roleId: role.id,
+            desiredHasRole: action === 'add',
+          });
+          if (mutation.status === 'unconfirmed') {
+            discordUnavailable = true;
+            stats.errors++;
+            const verificationDetail = mutation.verificationError
+              ? ` Nie udało się potwierdzić stanu: ${mutation.verificationError.message}.`
+              : ' Świeży odczyt REST nie potwierdził oczekiwanego stanu roli.';
+            logFn(`Przerwano synchronizację: wynik zmiany roli dla ${username} jest niejednoznaczny po timeoutcie.${verificationDetail}`);
+            break;
+          }
+          if (action === 'add') stats.added++;
+          else stats.removed++;
+          if (mutation.status === 'applied_after_timeout') {
+            logFn(`Discord zastosował zmianę roli dla ${username}, mimo utraconej odpowiedzi. Potwierdzono świeżym odczytem REST.`);
           }
         } else if (status === 'unknown') {
           logFn(`Pominięto zmianę roli dla ${username}: brak wiarygodnych danych o subskrypcji.`);
