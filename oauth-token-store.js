@@ -33,10 +33,21 @@ export class OAuthTokenStore extends DurableObject {
         generation INTEGER NOT NULL
       )
     `);
-    // Istniejące poświadczenia zaczynają od generacji bazowej 0.
-    // Każdy callback i każda rotacja zwiększa ją w tej samej tabeli.
+    // Licznik przydziela attempt ID na starcie OAuth. Osobny committed fence
+    // zmienia się dopiero po zweryfikowanym zapisie tokenów lub refreshu.
     this.sql.exec(
       'INSERT INTO oauth_generation (id, generation) VALUES (1, 0) ON CONFLICT(id) DO NOTHING',
+    );
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS oauth_committed_generation (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        generation INTEGER NOT NULL
+      )
+    `);
+    this.sql.exec(
+      `INSERT INTO oauth_committed_generation (id, generation)
+       SELECT 1, generation FROM oauth_generation WHERE id = 1
+       ON CONFLICT(id) DO UPDATE SET generation = MAX(oauth_committed_generation.generation, excluded.generation)`,
     );
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS cutover_state (
@@ -123,10 +134,25 @@ export class OAuthTokenStore extends DurableObject {
   async zainicjujTokeny(dane) {
     this.#sprawdzDaneTokenow(dane);
     return this.ctx.storage.transactionSync(() => {
-      this.sql.exec(
-        'INSERT INTO oauth_credentials (id, access_token, refresh_token, expires_at) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO NOTHING',
+      const inserted = this.sql.exec(
+        `INSERT INTO oauth_credentials (id, access_token, refresh_token, expires_at)
+         VALUES (1, ?, ?, ?) ON CONFLICT(id) DO NOTHING RETURNING id`,
         dane.access_token, dane.refresh_token, dane.expires_at,
-      );
+      ).toArray();
+      if (inserted.length === 1) {
+        const generation = this.sql.exec(
+          `INSERT INTO oauth_generation (id, generation)
+           VALUES (1, 1)
+           ON CONFLICT(id) DO UPDATE SET generation = oauth_generation.generation + 1
+           RETURNING generation`,
+        ).toArray()[0]?.generation;
+        if (!Number.isSafeInteger(generation)) throw new Error('Nie udało się ustawić fence importowanych tokenów OAuth.');
+        this.sql.exec(
+          `INSERT INTO oauth_committed_generation (id, generation) VALUES (1, ?)
+           ON CONFLICT(id) DO UPDATE SET generation = MAX(oauth_committed_generation.generation, excluded.generation)`,
+          generation,
+        );
+      }
       return this.sql.exec(
         'SELECT access_token, refresh_token, expires_at FROM oauth_credentials WHERE id = 1',
       ).toArray()[0] || null;
@@ -157,7 +183,14 @@ export class OAuthTokenStore extends DurableObject {
       const aktualna = this.sql.exec(
         'SELECT generation FROM oauth_generation WHERE id = 1',
       ).toArray()[0];
-      if (Number(aktualna?.generation) !== generacja) return false;
+      const zatwierdzona = this.sql.exec(
+        'SELECT generation FROM oauth_committed_generation WHERE id = 1',
+      ).toArray()[0];
+      const latestAttempt = Number(aktualna?.generation ?? 0);
+      const committed = Number(zatwierdzona?.generation ?? 0);
+      // Nowszy, ale jeszcze niezweryfikowany start nie blokuje starszego callbacka.
+      // Blokuje go dopiero nowszy zapis zweryfikowanej tożsamości albo refresh.
+      if (generacja > latestAttempt || generacja <= committed) return false;
       this.sql.exec(
         `INSERT INTO oauth_credentials (id, access_token, refresh_token, expires_at)
          VALUES (1, ?, ?, ?)
@@ -166,6 +199,11 @@ export class OAuthTokenStore extends DurableObject {
            refresh_token = excluded.refresh_token,
            expires_at = excluded.expires_at`,
         dane.access_token, dane.refresh_token, dane.expires_at,
+      );
+      this.sql.exec(
+        `UPDATE oauth_committed_generation SET generation = ?
+         WHERE id = 1 AND generation < ?`,
+        generacja, generacja,
       );
       return true;
     });
@@ -189,10 +227,17 @@ export class OAuthTokenStore extends DurableObject {
         dane.access_token, dane.refresh_token, dane.expires_at, poprzedniRefreshToken,
       ).toArray();
       if (wynik.length !== 1) return false;
-      this.sql.exec(
+      const generation = this.sql.exec(
         `INSERT INTO oauth_generation (id, generation)
          VALUES (1, 1)
-         ON CONFLICT(id) DO UPDATE SET generation = oauth_generation.generation + 1`,
+         ON CONFLICT(id) DO UPDATE SET generation = oauth_generation.generation + 1
+         RETURNING generation`,
+      ).toArray()[0]?.generation;
+      if (!Number.isSafeInteger(generation)) throw new Error('Nie udało się ustawić fence po odświeżeniu tokenów OAuth.');
+      this.sql.exec(
+        `UPDATE oauth_committed_generation SET generation = ?
+         WHERE id = 1 AND generation < ?`,
+        generation, generation,
       );
       return true;
     });
