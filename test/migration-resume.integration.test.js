@@ -166,7 +166,7 @@ function utworzSrodowisko({ bladCheckpoint = false, bladFinalizacji = false, bla
         } else if (polecenie.sql.includes('INSERT OR IGNORE INTO migration_items') && polecenie.sql.includes("'subscriptions'")) {
           const [broadcasterId, sourceKey, importedAt, checkBroadcaster, subscriberKey, leaseBroadcaster, leaseToken] = polecenie.args;
           if (subskrypcjeD1.has(checkBroadcaster + '|' + subscriberKey) && leaseAktywny(leaseBroadcaster, leaseToken)) markery.add('subscriptions|' + sourceKey);
-        } else if (polecenie.sql.includes("SELECT ?, '__LEASE_LOST__'")) {
+        } else if (polecenie.sql.toLowerCase().includes("select ?, '__lease_lost__'")) {
           const [broadcasterId, sourceKey, importedAt, leaseBroadcaster, leaseToken] = polecenie.args;
           if (!leaseAktywny(leaseBroadcaster, leaseToken)) throw new Error('CHECK constraint failed: phase');
         } else if (polecenie.sql.includes('INSERT INTO subscriptions')) {
