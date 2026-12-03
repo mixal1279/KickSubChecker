@@ -41,7 +41,21 @@ stored.set('config:broadcaster_id', broadcasterId);
 stored.set('kick:webhook:subscription_ids', JSON.stringify(eventSubscriptionIds));
 
 function createCoordinator() {
+  let subscriptionLock = null;
   return {
+    async zarezerwujBlokade(name, _leaseMs) {
+      if (name !== 'subscriptions' || subscriptionLock) return null;
+      subscriptionLock = crypto.randomUUID();
+      return subscriptionLock;
+    },
+    async odnówBlokade(name, lockId, _leaseMs) {
+      return name === 'subscriptions' && subscriptionLock === lockId;
+    },
+    async zwolnijBlokade(name, lockId) {
+      if (name !== 'subscriptions' || subscriptionLock !== lockId) return false;
+      subscriptionLock = null;
+      return true;
+    },
     async przejmijWebhookKV({ eventId, eventType }) {
       const existing = eventState.get(eventId);
       if (existing && existing.eventType !== eventType) return { status: 'conflict' };
