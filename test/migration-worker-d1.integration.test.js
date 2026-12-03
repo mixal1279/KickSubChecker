@@ -342,7 +342,7 @@ test('pełny handler migracji używa KV fixture i rzeczywistej testowej D1', { s
     assert.equal(raportLinkow.links_imported, 1);
     assert.equal(raportLinkow.links_skipped, 1);
 
-    const drugaStrona = await worker.fetch(requestMigracji(false), env);
+    const drugaStrona = await worker.fetch(requestMigracji(false, preflightId), env);
     assert.equal(drugaStrona.status, 409);
     const raportZablokowany = await drugaStrona.json();
     assert.equal(raportZablokowany.complete, false);
@@ -365,11 +365,11 @@ test('pełny handler migracji używa KV fixture i rzeczywistej testowej D1', { s
     kv.set(`link:discord:${drugiDiscordId}`, {
       discord_id: drugiDiscordId, kick_user_id: poprawionyKickId, username: 'linkuser1',
     });
-    const wznowioneLinki = await worker.fetch(requestMigracji(false), env);
+    const wznowioneLinki = await worker.fetch(requestMigracji(false, preflightId), env);
     assert.equal(wznowioneLinki.status, 200);
     assert.equal((await wznowioneLinki.json()).links_imported, 2);
 
-    const wznowioneSubskrypcje = await worker.fetch(requestMigracji(false), env);
+    const wznowioneSubskrypcje = await worker.fetch(requestMigracji(false, preflightId), env);
     assert.equal(wznowioneSubskrypcje.status, 200);
     const raportSubskrypcji = await wznowioneSubskrypcje.json();
     assert.equal(raportSubskrypcji.complete, true);
@@ -377,7 +377,7 @@ test('pełny handler migracji używa KV fixture i rzeczywistej testowej D1', { s
     assert.equal(raportSubskrypcji.links_imported, 2);
     assert.equal(raportSubskrypcji.subscriptions_imported, 2);
 
-    const retry = await worker.fetch(requestMigracji(false), env);
+    const retry = await worker.fetch(requestMigracji(false, preflightId), env);
     assert.equal(retry.status, 200);
     assert.equal((await retry.json()).already_completed, true);
 
