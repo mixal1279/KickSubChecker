@@ -28,18 +28,20 @@ function magazynLinkowKV(env, broadcasterId) {
   return env.OAUTH_TOKENS.getByName(`links-${broadcasterId}`);
 }
 
-async function uzupelnijIndeksIdKickKV(env, broadcasterId) {
+async function uzupelnijIndeksIdKickKV(env, broadcasterId, odnówBlokade) {
   const markerKey = `link:index-ready:${broadcasterId}`;
   if (await env.SUBS_KV.get(markerKey) === '1') return;
 
   let cursor;
   const seenCursors = new Set();
   do {
+    if (!await odnówBlokade()) throw new Error('Utracono blokadę podczas budowania indeksu Kick ID.');
     const page = await env.SUBS_KV.list({ prefix: 'link:discord:', cursor, limit: 1000 });
     if (!page || !Array.isArray(page.keys) || typeof page.list_complete !== 'boolean') {
       throw new Error('KV zwróciło nieprawidłową stronę podczas budowania indeksu Kick ID.');
     }
     for (const item of page.keys) {
+      if (!await odnówBlokade()) throw new Error('Utracono blokadę podczas budowania indeksu Kick ID.');
       if (!item || typeof item.name !== 'string' || !item.name.startsWith('link:discord:')) {
         throw new Error('KV zwróciło nieprawidłowy klucz powiązania.');
       }
@@ -59,6 +61,7 @@ async function uzupelnijIndeksIdKickKV(env, broadcasterId) {
         }
         await env.SUBS_KV.delete(indexKey);
       }
+      if (!await odnówBlokade()) throw new Error('Utracono blokadę podczas budowania indeksu Kick ID.');
       await env.SUBS_KV.put(indexKey, JSON.stringify(record));
     }
 
@@ -642,10 +645,12 @@ async function handleCallback(request, env) {
         // serializuje wszystkie relinkowania tego kanału, a indeks po Kick ID
         // zapobiega duplikatom mimo zmiany nicku.
         const linkStore = magazynLinkowKV(env, await pobierzBroadcasterId(env));
-        const lockId = await linkStore.zarezerwujBlokade('account-links', 30_000);
+        const lockId = await linkStore.zarezerwujBlokade('account-links', 120_000);
         if (!lockId) return text('Łączenie kont jest chwilowo zajęte. Spróbuj ponownie za chwilę.', 503, { 'Retry-After': '2' });
         try {
-          await uzupelnijIndeksIdKickKV(env, await pobierzBroadcasterId(env));
+          const odnówBlokade = () => linkStore.odnówBlokade('account-links', lockId, 120_000);
+          if (!await odnówBlokade()) throw new Error('Nie udało się potwierdzić blokady powiązań KV.');
+          await uzupelnijIndeksIdKickKV(env, await pobierzBroadcasterId(env), odnówBlokade);
           const discordKey = `link:discord:${pending.discord_id}`;
           const kickIdKey = `link:kick-id:${user.user_id}`;
           const kickNameKey = `link:kick:${username}`;
@@ -655,6 +660,7 @@ async function handleCallback(request, env) {
             env.SUBS_KV.get(kickNameKey, 'json'),
           ]);
 
+          if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
           if (existingById && existingById.discord_id !== pending.discord_id) {
             // Po przerwanym relinkowaniu indeks może wskazywać poprzednie konto.
             // Jest nieaktualny tylko wtedy, gdy jego rekord Discord wskazuje już inne Kick ID.
@@ -662,6 +668,7 @@ async function handleCallback(request, env) {
             if (!indexedOwner || String(indexedOwner.kick_user_id || '') === String(user.user_id)) {
               return text('To konto Kick jest już połączone z innym kontem Discord. Skontaktuj się z administratorem.', 409);
             }
+            if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
             await env.SUBS_KV.delete(kickIdKey);
           }
 
@@ -677,16 +684,25 @@ async function handleCallback(request, env) {
           if (previous?.kick_user_id && String(previous.kick_user_id) !== String(user.user_id)) {
             const oldIdKey = `link:kick-id:${previous.kick_user_id}`;
             const oldIdRecord = await env.SUBS_KV.get(oldIdKey, 'json');
-            if (oldIdRecord?.discord_id === pending.discord_id) await env.SUBS_KV.delete(oldIdKey);
+            if (oldIdRecord?.discord_id === pending.discord_id) {
+              if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
+              await env.SUBS_KV.delete(oldIdKey);
+            }
           }
           if (previous?.username && previous.username.toLowerCase() !== username) {
             const oldNameKey = `link:kick:${previous.username.toLowerCase()}`;
             const oldNameRecord = await env.SUBS_KV.get(oldNameKey, 'json');
-            if (oldNameRecord?.discord_id === pending.discord_id) await env.SUBS_KV.delete(oldNameKey);
+            if (oldNameRecord?.discord_id === pending.discord_id) {
+              if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
+              await env.SUBS_KV.delete(oldNameKey);
+            }
           }
 
+          if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
           await env.SUBS_KV.put(discordKey, JSON.stringify(record));
+          if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
           await env.SUBS_KV.put(kickIdKey, JSON.stringify(record));
+          if (!await odnówBlokade()) throw new Error('Utracono blokadę powiązań KV.');
           await env.SUBS_KV.put(kickNameKey, JSON.stringify(record));
         } finally {
           await linkStore.zwolnijBlokade('account-links', lockId).catch((error) => {
