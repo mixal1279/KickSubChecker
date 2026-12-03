@@ -142,7 +142,7 @@ async function syncRoles(logFn = console.log) {
       try {
         const [dataResult, memberResult] = await Promise.allSettled([
           checkSub(username, kickUserId || null),
-          guild.members.fetch(discordId),
+          guild.members.fetch({ user: discordId, force: true }),
         ]);
         if (memberResult.status === 'rejected') {
           if (isUnknownGuildMemberError(memberResult.reason)) continue; // Użytkownik nie należy już do serwera.
@@ -156,6 +156,8 @@ async function syncRoles(logFn = console.log) {
         }
         if (dataResult.status === 'rejected') throw dataResult.reason;
         const data = dataResult.value;
+        // Force a REST refresh: after a timeout, Discord may have applied the previous
+        // mutation even though the bot never received its response. Never trust stale cache.
         const member = memberResult.value;
         const hasRole = member.roles.cache.has(role.id);
         // Brak rekordu lub niepoprawne dane oznaczają status nieznany, a nie brak subskrypcji.
