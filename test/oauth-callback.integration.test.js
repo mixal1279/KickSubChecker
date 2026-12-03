@@ -10,6 +10,7 @@ const code = 'authorization-code-test';
 function utworzEnv({ freeze = 'false', awariaZapisu = false } = {}) {
   const wpisy = new Map();
   const zdarzenia = [];
+  const limityZadan = new Map();
   let tokeny = null;
   let licznik = 0;
   let generacjaOAuth = 0;
