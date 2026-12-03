@@ -148,11 +148,27 @@ test('brak uprawnienia Manage Roles przerywa cykl przed pobraniem listy kont', a
 test('równoległe wywołanie synchronizacji jest pomijane', async () => {
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
-  const h = makeHarness();
-  const original = h.run;
+  const role = { id: 'subscriber-role', name: 'Subscriber', managed: false, position: 2 };
+  const member = {
+    roles: {
+      cache: { has: () => false },
+      add: async () => {},
+      remove: async () => {},
+    },
+  };
+  const guild = {
+    roles: { fetch: async () => role },
+    members: {
+      fetchMe: async () => ({
+        permissions: { has: () => true },
+        roles: { highest: { position: 10, name: 'Bot' } },
+      }),
+      fetch: async () => member,
+    },
+  };
   const delayed = createRoleSyncRunner({
-    client: { guilds: { fetch: async () => { await gate; return { roles: { fetch: async () => ({ id: 'subscriber-role', name: 'Subscriber', managed: false, position: 2 }) }, members: { fetchMe: async () => ({ permissions: { has: () => true }, roles: { highest: { position: 10, name: 'Bot' } } }), fetch: async () => ({ roles: { cache: { has: () => false }, add: async () => {}, remove: async () => {} } }) }; } } } },
-    loadConfig: () => ({ guildId: 'guild-1', roleId: 'subscriber-role' }),
+    client: { guilds: { fetch: async () => { await gate; return guild; } } },
+    loadConfig: () => ({ guildId: 'guild-1', roleId: role.id }),
     workerRequest: async () => ({ links: [] }),
     checkSub: async () => ({ status: 'active' }),
     manageRolesPermission: 32,
@@ -162,5 +178,4 @@ test('równoległe wywołanie synchronizacji jest pomijane', async () => {
   assert.equal(second.skipped, true);
   release();
   await first;
-  assert.equal(typeof original, 'function');
 });
