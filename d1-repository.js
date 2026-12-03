@@ -140,11 +140,16 @@ export function utworzRepozytoriumD1(db) {
         SET kick_user_id = ?
         WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
           AND kick_user_id IS NULL
+          AND EXISTS (
+            SELECT 1 FROM account_links
+            WHERE broadcaster_id = ? AND kick_user_id = ?
+              AND kick_username = ? COLLATE NOCASE
+          )
           AND (
             SELECT COUNT(DISTINCT kick_user_id) FROM account_links
             WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
           ) = 1
-      `).bind(kick, kanal, nick, kanal, nick).run();
+      `).bind(kick, kanal, nick, kanal, kick, nick, kanal, nick).run();
       sprawdzWynik(wynik, 'Uzupełnienie ID historycznych subskrypcji');
       return Number(wynik.meta?.changes || 0);
     },
@@ -191,7 +196,9 @@ export function utworzRepozytoriumD1(db) {
       const expiry = Number(expiresAtMs);
       if (!Number.isSafeInteger(expiry) || expiry <= 0) throw new TypeError('Nieprawidłowa data wygaśnięcia subskrypcji.');
       if (!SOURCE_TYPES.has(source)) throw new TypeError('Nieobsługiwane źródło subskrypcji.');
-      const klucz = kickId ? `id:${kickId}` : `name:${nick.toLowerCase()}`;
+      const klucz = kickId
+        ? `id:${kickId}`
+        : `name:${nick.toLowerCase()}:unverified:${expiry}:${source}`;
       const polecenia = [];
       if (kickId) {
         polecenia.push(db.prepare(`
@@ -343,7 +350,9 @@ export function utworzRepozytoriumD1(db) {
           const kickId = sub.kickUserId == null ? null : wymagajId(sub.kickUserId, 'ID użytkownika Kick');
           const expiry = Number(sub.expiresAtMs);
           if (!Number.isSafeInteger(expiry) || expiry <= 0 || !SOURCE_TYPES.has(sub.source)) throw new TypeError('Nieprawidłowe dane subskrypcji.');
-          const klucz = kickId ? `id:${kickId}` : `name:${nick.toLowerCase()}`;
+          const klucz = kickId
+            ? `id:${kickId}`
+            : `name:${nick.toLowerCase()}:unverified:${eventId}`;
 
           if (kickId) {
             polecenia.push(db.prepare(`
@@ -435,7 +444,7 @@ export function utworzRepozytoriumD1(db) {
     },
 
 
-    async importujPowiazanieMigracja({ broadcasterId, sourceKey, discordUserId, kickUserId, kickUsername, leaseToken }) {
+    async importujPowiazanieMigracja({ broadcasterId, sourceKey, discordUserId, kickUserId, kickUsername, linkedAtMs, leaseToken }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const discord = wymagajId(discordUserId, 'ID użytkownika Discord');
       const kick = wymagajId(kickUserId, 'ID użytkownika Kick');
@@ -443,6 +452,7 @@ export function utworzRepozytoriumD1(db) {
       if (typeof sourceKey !== 'string' || !sourceKey.startsWith('link:discord:') || sourceKey.length > 256) throw new TypeError('Nieprawidłowy klucz źródłowy powiązania.');
       if (typeof leaseToken !== 'string' || !/^[A-Za-z0-9_-]{20,200}$/.test(leaseToken)) throw new TypeError('Nieprawidłowy token blokady migracji.');
       const teraz = Date.now();
+      const linkedAt = Number.isSafeInteger(Number(linkedAtMs)) && Number(linkedAtMs) > 0 ? Number(linkedAtMs) : teraz;
       const wyniki = await db.batch([
         db.prepare(`
           INSERT INTO account_links (broadcaster_id, discord_user_id, kick_user_id, kick_username, linked_at_ms, updated_at_ms)
@@ -453,7 +463,7 @@ export function utworzRepozytoriumD1(db) {
               AND lease_expires_at_ms > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
           )
           ON CONFLICT DO NOTHING
-        `).bind(kanal, discord, kick, nick, teraz, teraz, kanal, leaseToken),
+        `).bind(kanal, discord, kick, nick, linkedAt, teraz, kanal, leaseToken),
         // Gdy źródłowy rekord tego samego Discord ID został poprawiony, aktualizujemy
         // jego Kick ID/nick tylko wtedy, gdy nowy Kick ID nie należy do innego konta.
         db.prepare(`
@@ -488,14 +498,14 @@ export function utworzRepozytoriumD1(db) {
             SELECT 1 FROM migration_runs
             WHERE broadcaster_id = ? AND status = 'running' AND lease_token = ?
               AND lease_expires_at_ms > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
-          ) THEN (
+          ) THEN COALESCE((
             SELECT 1 FROM migration_items AS item
             JOIN account_links AS link
               ON link.broadcaster_id = item.broadcaster_id
              AND link.discord_user_id = ? AND link.kick_user_id = ?
             WHERE item.broadcaster_id = ? AND item.phase = 'links'
               AND item.source_key = ? LIMIT 1
-          ) ELSE -1 END AS imported
+          ), 0) ELSE -1 END AS imported
         `).bind(kanal, leaseToken, discord, kick, kanal, sourceKey),
       ]);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Idempotentny import powiązania (operacja ${i + 1})`));
@@ -514,17 +524,15 @@ export function utworzRepozytoriumD1(db) {
       if (typeof sourceKey !== 'string' || !sourceKey.startsWith('sub:') || sourceKey.length > 256) throw new TypeError('Nieprawidłowy klucz źródłowy subskrypcji.');
       if (typeof leaseToken !== 'string' || !/^[A-Za-z0-9_-]{20,200}$/.test(leaseToken)) throw new TypeError('Nieprawidłowy token blokady migracji.');
       const teraz = Date.now();
-      const klucz = kickId ? `id:${kickId}` : `name:${nick.toLowerCase()}`;
+      // Nick-only observations get their own stable row. They must never extend
+      // an entitlement already attributed to a different stable Kick user ID.
+      const klucz = kickId
+        ? `id:${kickId}`
+        : `name:${nick.toLowerCase()}:unverified:${sourceKey}:${expiry}`;
+      const terazD1 = `CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`;
       const wyniki = await db.batch([
-        db.prepare(`
-          INSERT OR IGNORE INTO migration_items (broadcaster_id, phase, source_key, imported_at_ms)
-          SELECT ?, 'subscriptions', ?, ?
-          WHERE EXISTS (
-            SELECT 1 FROM migration_runs
-            WHERE broadcaster_id = ? AND status = 'running' AND lease_token = ?
-              AND lease_expires_at_ms > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
-          )
-        `).bind(kanal, sourceKey, teraz, kanal, leaseToken),
+        // Write the entitlement first. If the lease expires before the marker
+        // statement, a retry can safely repeat this idempotent upsert.
         db.prepare(`
           INSERT INTO subscriptions (broadcaster_id, subscriber_key, kick_user_id, kick_username, expires_at_ms, source, updated_at_ms)
           SELECT ?, ?, COALESCE(?, (
@@ -536,13 +544,9 @@ export function utworzRepozytoriumD1(db) {
             WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
           )), ?, ?, ?, ?
           WHERE EXISTS (
-            SELECT 1 FROM migration_items
-            WHERE broadcaster_id = ? AND phase = 'subscriptions' AND source_key = ?
-          )
-          AND EXISTS (
             SELECT 1 FROM migration_runs
             WHERE broadcaster_id = ? AND status = 'running' AND lease_token = ?
-              AND lease_expires_at_ms > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+              AND lease_expires_at_ms > ${terazD1}
           )
           ON CONFLICT(broadcaster_id, subscriber_key) DO UPDATE SET
             kick_user_id = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN COALESCE(excluded.kick_user_id, subscriptions.kick_user_id) ELSE subscriptions.kick_user_id END,
@@ -550,24 +554,40 @@ export function utworzRepozytoriumD1(db) {
             expires_at_ms = MAX(subscriptions.expires_at_ms, excluded.expires_at_ms),
             source = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN excluded.source ELSE subscriptions.source END,
             updated_at_ms = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN excluded.updated_at_ms ELSE subscriptions.updated_at_ms END
-        `).bind(kanal, klucz, kickId, kanal, nick, nick, expiry, znormalizowaneZrodlo, teraz, kanal, sourceKey, kanal, leaseToken),
+        `).bind(kanal, klucz, kickId, kanal, nick, nick, expiry, znormalizowaneZrodlo, teraz, kanal, leaseToken),
+        db.prepare(`
+          INSERT OR IGNORE INTO migration_items (broadcaster_id, phase, source_key, imported_at_ms)
+          SELECT ?, 'subscriptions', ?, ?
+          WHERE EXISTS (
+            SELECT 1 FROM subscriptions
+            WHERE broadcaster_id = ? AND subscriber_key = ?
+          )
+          AND EXISTS (
+            SELECT 1 FROM migration_runs
+            WHERE broadcaster_id = ? AND status = 'running' AND lease_token = ?
+              AND lease_expires_at_ms > ${terazD1}
+          )
+        `).bind(kanal, sourceKey, teraz, kanal, klucz, kanal, leaseToken),
         db.prepare(`
           SELECT CASE WHEN EXISTS (
             SELECT 1 FROM migration_runs
             WHERE broadcaster_id = ? AND status = 'running' AND lease_token = ?
-              AND lease_expires_at_ms > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
-          ) THEN (
-            SELECT 1 FROM migration_items
-            WHERE broadcaster_id = ? AND phase = 'subscriptions' AND source_key = ? LIMIT 1
-          ) ELSE -1 END AS imported
-        `).bind(kanal, leaseToken, kanal, sourceKey),
+              AND lease_expires_at_ms > ${terazD1}
+          ) THEN CASE WHEN EXISTS (
+            SELECT 1 FROM migration_items AS item
+            JOIN subscriptions AS sub
+              ON sub.broadcaster_id = item.broadcaster_id
+             AND sub.subscriber_key = ?
+            WHERE item.broadcaster_id = ? AND item.phase = 'subscriptions'
+              AND item.source_key = ?
+          ) THEN 1 ELSE 0 END ELSE -1 END AS imported
+        `).bind(kanal, leaseToken, klucz, kanal, sourceKey),
       ]);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Idempotentny import subskrypcji (operacja ${i + 1})`));
       const imported = Number(wyniki[2]?.results?.[0]?.imported ?? -1);
       if (imported < 0) throw new Error('Utracono lease migracji podczas importu subskrypcji.');
       return imported === 1;
     },
-
 
     async policzElementyMigracji({ broadcasterId }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
@@ -594,7 +614,9 @@ export function utworzRepozytoriumD1(db) {
       if (!Number.isSafeInteger(teraz) || teraz <= 0 || !Number.isSafeInteger(leaseMs) || leaseMs < 10_000 || leaseMs > 300_000) {
         throw new TypeError('Nieprawidłowy czas blokady migracji.');
       }
-      // Utworzenie kanału i przejęcie lease są jedną transakcją D1.
+      const terazD1 = `CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`;
+      // Utworzenie kanału i przejęcie lease są jedną transakcją D1;
+      // ocena ważności lease korzysta z zegara bazy, nie zegara Workera.
       const wyniki = await db.batch([
         db.prepare(`
           INSERT INTO channels (broadcaster_id, broadcaster_username, created_at_ms, updated_at_ms)
@@ -602,16 +624,16 @@ export function utworzRepozytoriumD1(db) {
           WHERE NOT EXISTS (
             SELECT 1 FROM migration_runs
             WHERE broadcaster_id = ? AND status = 'running'
-              AND lease_expires_at_ms > ? AND lease_token != ?
+              AND lease_expires_at_ms > ${terazD1} AND lease_token != ?
           )
           ON CONFLICT(broadcaster_id) DO UPDATE SET
             broadcaster_username = excluded.broadcaster_username,
             updated_at_ms = excluded.updated_at_ms
-        `).bind(kanal, nick, teraz, teraz, kanal, teraz, leaseToken),
+        `).bind(kanal, nick, teraz, teraz, kanal, leaseToken),
         db.prepare(`
           INSERT INTO migration_runs
             (broadcaster_id, status, phase, counts_json, lease_token, lease_expires_at_ms, started_at_ms, updated_at_ms)
-          VALUES (?, 'running', 'links', '{}', ?, ?, ?, ?)
+          VALUES (?, 'running', 'links', '{}', ?, ${terazD1} + ?, ?, ?)
           ON CONFLICT(broadcaster_id) DO UPDATE SET
             status = CASE WHEN migration_runs.status = 'completed' THEN 'completed' ELSE 'running' END,
             lease_token = excluded.lease_token,
@@ -619,9 +641,9 @@ export function utworzRepozytoriumD1(db) {
             updated_at_ms = excluded.updated_at_ms
           WHERE migration_runs.status != 'completed'
             AND (migration_runs.lease_expires_at_ms IS NULL
-              OR migration_runs.lease_expires_at_ms <= ?
+              OR migration_runs.lease_expires_at_ms <= ${terazD1}
               OR migration_runs.lease_token = ?)
-        `).bind(kanal, leaseToken, teraz + leaseMs, teraz, teraz, teraz, leaseToken),
+        `).bind(kanal, leaseToken, leaseMs, teraz, teraz, leaseToken),
       ]);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Przygotowanie migracji (operacja ${i + 1})`));
       return Number(wyniki[1]?.meta?.changes || 0) === 1;
@@ -635,10 +657,11 @@ export function utworzRepozytoriumD1(db) {
       if (!Number.isSafeInteger(teraz) || teraz <= 0 || !Number.isSafeInteger(leaseMs) || leaseMs < 10_000 || leaseMs > 300_000) {
         throw new TypeError('Nieprawidłowy czas blokady migracji.');
       }
+      const terazD1 = `CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`;
       const wynik = await db.prepare(`
         INSERT INTO migration_runs
           (broadcaster_id, status, phase, counts_json, lease_token, lease_expires_at_ms, started_at_ms, updated_at_ms)
-        VALUES (?, 'running', 'links', '{}', ?, ?, ?, ?)
+        VALUES (?, 'running', 'links', '{}', ?, ${terazD1} + ?, ?, ?)
         ON CONFLICT(broadcaster_id) DO UPDATE SET
           status = CASE WHEN migration_runs.status = 'completed' THEN 'completed' ELSE 'running' END,
           lease_token = excluded.lease_token,
@@ -646,9 +669,9 @@ export function utworzRepozytoriumD1(db) {
           updated_at_ms = excluded.updated_at_ms
         WHERE migration_runs.status != 'completed'
           AND (migration_runs.lease_expires_at_ms IS NULL
-            OR migration_runs.lease_expires_at_ms <= ?
+            OR migration_runs.lease_expires_at_ms <= ${terazD1}
             OR migration_runs.lease_token = ?)
-      `).bind(kanal, leaseToken, teraz + leaseMs, teraz, teraz, teraz, leaseToken).run();
+      `).bind(kanal, leaseToken, leaseMs, teraz, teraz, leaseToken).run();
       sprawdzWynik(wynik, 'Przejęcie blokady migracji');
       return Number(wynik.meta?.changes || 0) === 1;
     },
@@ -667,24 +690,29 @@ export function utworzRepozytoriumD1(db) {
       if (!['links', 'subscriptions', 'completed'].includes(phase)) throw new TypeError('Nieprawidłowy etap migracji.');
       if (cursor !== null && (typeof cursor !== 'string' || cursor.length > 2048)) throw new TypeError('Nieprawidłowy kursor migracji.');
       if (!counts || typeof counts !== 'object' || Array.isArray(counts)) throw new TypeError('Nieprawidłowe liczniki migracji.');
+      if (!Number.isSafeInteger(teraz) || teraz <= 0 || !Number.isSafeInteger(leaseMs) || leaseMs < 10_000 || leaseMs > 300_000) throw new TypeError('Nieprawidłowy czas blokady migracji.');
+      const terazD1 = `CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`;
       const wynik = await db.prepare(`
         UPDATE migration_runs SET phase = ?, cursor = ?, counts_json = ?,
-          lease_expires_at_ms = ?, updated_at_ms = ?
+          lease_expires_at_ms = ${terazD1} + ?, updated_at_ms = ${terazD1}
         WHERE broadcaster_id = ? AND status = 'running'
-          AND lease_token = ? AND lease_expires_at_ms > ?
-      `).bind(phase, cursor, JSON.stringify(counts), teraz + leaseMs, teraz, kanal, leaseToken, teraz).run();
+          AND lease_token = ? AND lease_expires_at_ms > ${terazD1}
+      `).bind(phase, cursor, JSON.stringify(counts), leaseMs, kanal, leaseToken).run();
       sprawdzWynik(wynik, 'Zapis checkpointu migracji');
       return Number(wynik.meta?.changes || 0) === 1;
     },
 
     async zakonczMigracje({ broadcasterId, leaseToken, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      if (!Number.isSafeInteger(teraz) || teraz <= 0) throw new TypeError('Nieprawidłowy czas zakończenia migracji.');
+      const terazD1 = `CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`;
       const wynik = await db.prepare(`
         UPDATE migration_runs SET status = 'completed', phase = 'completed',
           cursor = NULL, lease_token = NULL, lease_expires_at_ms = NULL,
-          completed_at_ms = ?, updated_at_ms = ?
+          completed_at_ms = ${terazD1}, updated_at_ms = ${terazD1}
         WHERE broadcaster_id = ? AND status = 'running' AND lease_token = ?
-          AND lease_expires_at_ms > ?
-      `).bind(teraz, teraz, wymagajId(broadcasterId, 'ID kanału Kick'), leaseToken, teraz).run();
+          AND lease_expires_at_ms > ${terazD1}
+      `).bind(kanal, leaseToken).run();
       sprawdzWynik(wynik, 'Zakończenie migracji');
       return Number(wynik.meta?.changes || 0) === 1;
     },
