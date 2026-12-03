@@ -27,7 +27,8 @@ async function sprawdzDuplikat(env, opcje = {}) {
   assert.equal(await response.text(), 'Duplicate event');
 }
 
-function utworzEnv() {
+function utworzEnv({ subscriptionLockBusy = false } = {}) {
+  let subscriptionLock = subscriptionLockBusy ? 'held-by-oauth-backfill' : null;
   const dane = new Map([
     ['kick:public_key', pem],
     ['config:broadcaster_id', broadcasterId],
@@ -42,6 +43,20 @@ function utworzEnv() {
       getByName(nazwa) {
         if (nazwa === `webhook-${broadcasterId}`) {
           return {
+            async zarezerwujBlokade(nazwa, _czasRezerwacji) {
+              assert.equal(nazwa, 'subscriptions');
+              if (subscriptionLock) return null;
+              subscriptionLock = cryptoApi.randomUUID();
+              return subscriptionLock;
+            },
+            async odnówBlokade(nazwa, lockId, _czasRezerwacji) {
+              return nazwa === 'subscriptions' && subscriptionLock === lockId;
+            },
+            async zwolnijBlokade(nazwa, lockId) {
+              if (nazwa !== 'subscriptions' || subscriptionLock !== lockId) return false;
+              subscriptionLock = null;
+              return true;
+            },
             async przejmijWebhookKV({ eventId, eventType }) {
               const obecny = webhooki.get(eventId);
               if (obecny?.eventType !== undefined && obecny.eventType !== eventType) {
@@ -152,6 +167,16 @@ async function utworzZadanie(env, {
     body,
   });
 }
+
+test('webhook nie zapisuje subskrypcji, gdy backfill OAuth trzyma wspólną blokadę', async () => {
+  const env = utworzEnv({ subscriptionLockBusy: true });
+  const response = await worker.fetch(await utworzZadanie(env, {
+    eventId: '01TESTSUBLOCKBUSY000000000001',
+  }), env);
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('Retry-After'), '5');
+  assert.equal(env.zapisy.length, 0);
+});
 
 test('odnawia lease KV przed zapisem subskrypcji', async () => {
   const env = utworzEnv();
