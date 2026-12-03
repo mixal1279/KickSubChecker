@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
+globalThis.crypto ??= webcrypto;
 import worker from '../production-candidate/worker.js';
 
 const broadcasterId = '78095619';
