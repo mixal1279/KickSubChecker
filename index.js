@@ -1808,8 +1808,10 @@ async function handleLjayLive(request, env) {
   const verifier = randomString(64);
   const challenge = base64UrlEncode(await sha256(verifier));
   const state = randomString(24);
+  // Ten legacy start także podlega fencingowi generacji OAuth właściciela.
+  const generacja = await magazynBlokadOdświeżania(env).nowaGeneracjaOAuth();
   await zapiszTokenJednorazowy(env, state, 'oauth-state', {
-    verifier, discord_id: null, owner: true, expected_username: 'ljaylive',
+    verifier, discord_id: null, owner: true, generacja, expected_username: 'ljaylive',
     expected_broadcaster_id: expectedBroadcasterId, created_at: Date.now(),
   });
   const params = new URLSearchParams({
