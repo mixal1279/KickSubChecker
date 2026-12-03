@@ -47,7 +47,7 @@ async function uzupelnijIndeksIdKickKV(env, broadcasterId) {
       if (!record || record.kick_user_id == null) continue;
       const kickId = String(record.kick_user_id);
       const discordId = String(record.discord_id || '');
-      if (!/^[0-9]{1,32}$/.test(kickId) || !/^\\d{17,20}$/.test(discordId)) {
+      if (!/^[0-9]{1,32}$/.test(kickId) || !/^[0-9]{17,20}$/.test(discordId)) {
         throw new Error('Istniejące powiązanie KV ma nieprawidłowe ID; indeks Kick ID nie został zatwierdzony.');
       }
       const indexKey = `link:kick-id:${kickId}`;
