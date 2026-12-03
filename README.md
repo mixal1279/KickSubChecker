@@ -46,7 +46,7 @@ Projekt ma dwie osobne części: `KickSubChecker.cjs` to bot Discord (Node.js), 
 
 ## 2. Bot Discord
 
-1. Skopiuj `.env.example` do `.env` i uzupełnij `DISCORD_TOKEN`, `DISCORD_CLIENT_ID`, `WORKER_URL` oraz ten sam `BOT_API_SECRET`, którego używa Worker.
+1. Skopiuj `.env.example` do `.env` i uzupełnij `DISCORD_TOKEN`, `DISCORD_CLIENT_ID`, `WORKER_URL` oraz ten sam `BOT_API_SECRET`, którego używa Worker. `WORKER_URL` musi używać HTTPS; bot odrzuca adresy HTTP, adresy z danymi logowania oraz URL-e z query/fragmentem. Plik `.env` i lokalny `config.json` są ignorowane przez Git — nie dodawaj ich do repozytorium.
 2. Zainstaluj zależności: `npm install`.
 3. Sprawdź składnię: `npm run check`. Testy Workera uruchom przez `npm test`.
 4. Uruchom bota: `npm start`.
