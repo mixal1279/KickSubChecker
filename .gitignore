@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Local credentials and runtime configuration
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+config.json
+config.json.tmp
+
+# Cloudflare local state
+.wrangler/
+
+# Logs and test artifacts
+*.log
+npm-debug.log*
+coverage/
+
+# OS/editor files
+.DS_Store
+Thumbs.db
