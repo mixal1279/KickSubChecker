@@ -8,6 +8,7 @@ const {
   isStatusStillCurrent,
   isSameLinkedAccount,
   isUnknownGuildMemberError,
+  isTransientDiscordError,
 } = require('../role-sync.cjs');
 
 test('jawny status active nadaje rolę tylko gdy jej brakuje', () => {
@@ -99,4 +100,16 @@ test('świeży status subskrypcji musi potwierdzić nadanie i odebranie roli', (
   assert.equal(isStatusStillCurrent('remove', 'active'), false);
   assert.equal(isStatusStillCurrent('remove', 'unknown'), false);
   assert.equal(isStatusStillCurrent('none', 'active'), false);
+});
+
+test('przejściowe awarie Discorda zatrzymują synchronizację zamiast masowo ponawiać żądania', () => {
+  for (const error of [
+    { status: 503 }, { statusCode: 502 }, { status: 429 },
+    { code: 'ECONNRESET' }, { cause: { code: 'ETIMEDOUT' } },
+    { name: 'AbortError' }, { name: 'FetchError' },
+  ]) assert.equal(isTransientDiscordError(error), true);
+  for (const error of [
+    { code: 10007 }, { code: 50013 }, { status: 403 },
+    new Error('Worker returned HTTP 503'),
+  ]) assert.equal(isTransientDiscordError(error), false);
 });
