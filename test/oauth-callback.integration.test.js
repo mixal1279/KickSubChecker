@@ -106,6 +106,17 @@ function utworzEnv({ freeze = 'false', awariaZapisu = false } = {}) {
       },
       async put(key, value) { kv.set(key, value); zdarzenia.push({ operacja: 'kv-put', key }); },
       async delete(key) { kv.delete(key); },
+      async list({ prefix, cursor, limit = 1000 }) {
+        const keys = [...kv.keys()].filter((key) => key.startsWith(prefix)).sort();
+        const offset = cursor ? Number(cursor) : 0;
+        const page = keys.slice(offset, offset + limit);
+        const nextOffset = offset + page.length;
+        return {
+          keys: page.map((name) => ({ name })),
+          list_complete: nextOffset >= keys.length,
+          ...(nextOffset >= keys.length ? {} : { cursor: String(nextOffset) }),
+        };
+      },
     },
     MIGRATION_WRITE_FREEZE: freeze,
     KICK_BROADCASTER_ID: '123456789',
@@ -546,4 +557,33 @@ test('callback KV zachowawczo blokuje kolizję nicku z legacy rekordem bez Kick 
     const response = await worker.fetch(request(`/callback?code=${code}&state=${stateToken}`), env);
     assert.equal(response.status, 409);
   });
+});
+
+
+test('callback KV odbudowuje indeks Kick ID ze starszych powiązań przed relinkowaniem', async () => {
+  const env = utworzEnv();
+  env.kv.set('config:broadcaster_id', '123456789');
+  env.kv.set('link:discord:123456789012345678', JSON.stringify({
+    discord_id: '123456789012345678',
+    username: 'OldNick',
+    kick_user_id: '987654321',
+  }));
+  env.kv.set('link:kick:oldnick', JSON.stringify({
+    discord_id: '123456789012345678',
+    username: 'OldNick',
+    kick_user_id: '987654321',
+  }));
+  const stateToken = 'StateToken_123456789012350';
+  await dodajState(env, {
+    owner: false, discord_id: '123456789012345679', stateToken,
+  });
+  await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
+    ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
+    : odpowiedzKick({ data: [{ user_id: '987654321', username: 'NewNick' }] }), async () => {
+    const response = await worker.fetch(request(`/callback?code=${code}&state=${stateToken}`), env);
+    assert.equal(response.status, 409);
+  });
+  assert.equal(env.kv.get('link:index-ready:123456789'), '1');
+  assert.equal(JSON.parse(env.kv.get('link:kick-id:987654321')).discord_id, '123456789012345678');
+  assert.equal(env.kv.has('link:discord:123456789012345679'), false);
 });
