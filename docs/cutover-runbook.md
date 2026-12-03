@@ -23,6 +23,8 @@ Przed rozpoczęciem jakiejkolwiek operacji produkcyjnej osoba wykonująca cutove
 
 **NO-GO:** niezgodny broadcaster ID, brak bindingu, niepewna baza, brak backupu, nieznany stan migracji, błędy dry-run, nierozstrzygnięte konflikty lub brak możliwości utrzymania freeze. W takim przypadku nie rozpoczynać importu.
 
+**Limit freeze:** `MIGRATION_WRITE_FREEZE` nie ma automatycznego TTL — pozostaje aktywny aż do jawnego ustawienia `false`. Ustaw zewnętrzny timer przed jego włączeniem. Celuj w maksymalnie 30 minut; operacyjny limit to 2 godziny. Nie zostawiaj freeze na noc ani bez nadzoru. Kick może wyłączyć subskrypcję webhooka, jeśli dostawy zawodzą przez ponad dobę. Jeśli migracja nie kończy się w zaplanowanym oknie, nie zdejmuj freeze „na próbę” i nie wznawiaj KV; zatrzymaj procedurę i przejdź do kontrolowanego resetu/reskanu pod osobnym zatwierdzeniem.
+
 ## 2. Kontrola konfiguracji — bez zmian
 
 Plikiem bazowym jest `wrangler.toml`. Zawiera on konfigurację produkcyjnych zasobów, dlatego nie uruchamiać teraz poleceń deploy, migracji ani zmian zmiennych. Przed przyszłą operacją porównać panel Cloudflare z konfiguracją:
@@ -99,7 +101,7 @@ Dopiero po zakończeniu etapu przygotowawczego można rozpocząć freeze. Jeżel
 
 
 1. Zaplanować okno serwisowe i poinformować użytkowników o krótkiej niedostępności operacji zapisu.
-2. Włączyć `MIGRATION_WRITE_FREEZE=true` i wdrożyć konfigurację freeze. Freeze blokuje webhooki, callbacki OAuth, tworzenie nowych linków i rejestrację eventów kodem 503; odczyty mogą pozostać dostępne.
+2. Uruchomić zewnętrzny timer, włączyć `MIGRATION_WRITE_FREEZE=true` i wdrożyć konfigurację freeze. Freeze blokuje webhooki, callbacki OAuth, tworzenie nowych linków i rejestrację eventów kodem 503; odczyty mogą pozostać dostępne. Nie przekraczać operacyjnego limitu 2 godzin.
 3. Wyłączyć gradual deployments dla Workera na czas cutoveru. Potwierdzić w panelu Cloudflare, że wszystkie obsługujące ruch instancje korzystają z wersji zawierającej gate SQLite DO (globalny registry i latch kanału), a poprzednia wersja nie obsługuje już żądań. Samo odczekanie określonego czasu nie dowodzi opróżnienia starych instancji.
 4. Odczekać co najmniej 2 minuty od zakończenia wdrożenia freeze i potwierdzenia wycofania poprzednich wersji, aby zakończyły się żądania in-flight. Jest to minimalny czas bezpieczeństwa, a nie zamiennik weryfikacji wersji. Nie skracać go.
 5. Utrzymać freeze przez cały import. Import wymaga `MIGRATION_WRITE_FREEZE=true`; endpoint odrzuca import bez aktywnego freeze.
@@ -146,7 +148,7 @@ Po uzyskaniu osobnej zgody na cutover wykonać wyłącznie bezpieczne odczyty:
 - `GET /api/links` i kontrola paginacji;
 - odczyt logów Workera pod kątem błędów bindingów D1/DO i odpowiedzi fail-closed.
 
-Nie wykonywać prawdziwych operacji webhooków Kick, ponownej rejestracji eventów ani testowych subskrypcji w ramach tego runbooka bez osobnej zgody. W repozytorium istnieje kontrola identyfikatora subskrypcji webhooka; dokumentacja wskazuje, że po wdrożeniu odpowiedniej zmiany może być wymagana ponowna rejestracja eventów. To osobny punkt decyzyjny, którego nie wolno wykonać po cichu.
+Nie wykonywać prawdziwych operacji webhooków Kick, ponownej rejestracji eventów ani testowych subskrypcji w ramach tego runbooka bez osobnej zgody. Nowy Worker ma ograniczony tryb bootstrap: gdy mapa ID subskrypcji nie istnieje, przyjmuje wyłącznie poprawnie podpisane zdarzenia dla przypiętego broadcastera, maksymalnie przez 12 godzin od pierwszej takiej dostawy. Po wykonaniu `POST /register-events` nowa mapa staje się ścisłą allowlistą, ale nieznane, wcześniej aktywne ID są tolerowane jeszcze przez 12 godzin. Po tym okresie działa wyłącznie ścisła allowlista. Rejestracja nadal wymaga osobnej zgody administratora; nie wykonuj jej automatycznie.
 
 ## 7. Rollback / odzyskiwanie
 
