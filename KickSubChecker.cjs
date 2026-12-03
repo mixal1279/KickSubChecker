@@ -98,7 +98,13 @@ async function checkSub(username, userId = null) {
   if (poprawnyNick) params.set('username', poprawnyNick);
   return workerRequest(`/api/check?${params.toString()}`);
 }
-async function getLinkedAccounts() { return workerRequest('/api/links'); }
+async function getLinkedAccounts() {
+  const response = await workerRequest('/api/links');
+  if (!response || !Array.isArray(response.links)) {
+    throw new Error('Worker zwrócił nieprawidłową listę powiązań.');
+  }
+  return response;
+}
 
 let syncRunning = false;
 async function syncRoles(logFn = console.log) {
@@ -125,7 +131,7 @@ async function syncRoles(logFn = console.log) {
       stats.errors++; return stats;
     }
     const linksResponse = await getLinkedAccounts();
-    const links = Array.isArray(linksResponse.links) ? linksResponse.links : [];
+    const links = linksResponse.links;
     for (const link of links) {
       const discordId = String(link.discord_id || '');
       const username = String(link.username || '');
@@ -226,8 +232,10 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
       const status = data.status === 'active' || data.status === 'inactive'
         ? data.status
         : (data.subscribed === true ? 'active' : 'unknown');
+      const expiry = data.expires_at ? new Date(data.expires_at) : null;
+      const validExpiry = expiry && Number.isFinite(expiry.getTime());
       await interaction.editReply(status === 'active'
-        ? `Masz aktywnego suba jako **${data.username || linked.username}**${data.expires_at ? ` do <t:${Math.floor(new Date(data.expires_at).getTime() / 1000)}:R>` : ''}.`
+        ? `Masz aktywnego suba jako **${data.username || linked.username}**${validExpiry ? ` do <t:${Math.floor(expiry.getTime() / 1000)}:R>` : ''}.`
         : status === 'inactive'
           ? `Konto **${linked.username}** jest połączone, ale potwierdzono brak aktywnej subskrypcji.`
           : `Konto **${linked.username}** jest połączone, ale bot nie ma jeszcze wiarygodnych danych o statusie subskrypcji. Rola nie zostanie zdjęta z tego powodu.`);
