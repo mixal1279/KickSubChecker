@@ -87,6 +87,22 @@ function createCoordinator() {
 }
 
 const coordinator = createCoordinator();
+function createPublicKeyCoordinator() {
+  let lock = null;
+  return {
+    async zarezerwujBlokade(name, _leaseMs) {
+      if (name !== 'public-key' || lock) return null;
+      lock = crypto.randomUUID();
+      return lock;
+    },
+    async zwolnijBlokade(name, lockId) {
+      if (name !== 'public-key' || lock !== lockId) return false;
+      lock = null;
+      return true;
+    },
+  };
+}
+const publicKeyCoordinator = createPublicKeyCoordinator();
 const env = {
   D1_ENABLED: 'false',
   KICK_BROADCASTER_ID: broadcasterId,
@@ -109,6 +125,7 @@ const env = {
   OAUTH_TOKENS: {
     getByName(name) {
       if (name === `webhook-${broadcasterId}`) return coordinator;
+      if (name === 'kick-public-key') return publicKeyCoordinator;
       if (name === 'cutover-registry') {
         return {
           async pobierzGlobalnyStanCutoveru() { return null; },
