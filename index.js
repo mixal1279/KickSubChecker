@@ -27,6 +27,51 @@ function magazynLinkowKV(env, broadcasterId) {
   }
   return env.OAUTH_TOKENS.getByName(`links-${broadcasterId}`);
 }
+
+async function uzupelnijIndeksIdKickKV(env, broadcasterId) {
+  const markerKey = `link:index-ready:${broadcasterId}`;
+  if (await env.SUBS_KV.get(markerKey) === '1') return;
+
+  let cursor;
+  const seenCursors = new Set();
+  do {
+    const page = await env.SUBS_KV.list({ prefix: 'link:discord:', cursor, limit: 1000 });
+    if (!page || !Array.isArray(page.keys) || typeof page.list_complete !== 'boolean') {
+      throw new Error('KV zwróciło nieprawidłową stronę podczas budowania indeksu Kick ID.');
+    }
+    for (const item of page.keys) {
+      if (!item || typeof item.name !== 'string' || !item.name.startsWith('link:discord:')) {
+        throw new Error('KV zwróciło nieprawidłowy klucz powiązania.');
+      }
+      const record = await env.SUBS_KV.get(item.name, 'json');
+      if (!record || record.kick_user_id == null) continue;
+      const kickId = String(record.kick_user_id);
+      const discordId = String(record.discord_id || '');
+      if (!/^[0-9]{1,32}$/.test(kickId) || !/^\\d{17,20}$/.test(discordId)) {
+        throw new Error('Istniejące powiązanie KV ma nieprawidłowe ID; indeks Kick ID nie został zatwierdzony.');
+      }
+      const indexKey = `link:kick-id:${kickId}`;
+      const indexed = await env.SUBS_KV.get(indexKey, 'json');
+      if (indexed && indexed.discord_id !== discordId) {
+        const indexedOwner = await env.SUBS_KV.get(`link:discord:${indexed.discord_id}`, 'json');
+        if (!indexedOwner || String(indexedOwner.kick_user_id || '') === kickId) {
+          throw new Error('Wykryto duplikat Kick User ID w istniejących powiązaniach KV. Wymagana ręczna naprawa przed dalszym łączeniem kont.');
+        }
+        await env.SUBS_KV.delete(indexKey);
+      }
+      await env.SUBS_KV.put(indexKey, JSON.stringify(record));
+    }
+
+    if (page.list_complete) break;
+    if (typeof page.cursor !== 'string' || !page.cursor || seenCursors.has(page.cursor)) {
+      throw new Error('Paginacja KV nie zakończyła się poprawnie; indeks Kick ID nie został zatwierdzony.');
+    }
+    seenCursors.add(page.cursor);
+    cursor = page.cursor;
+  } while (true);
+
+  await env.SUBS_KV.put(markerKey, '1');
+}
 async function zapiszTokenJednorazowy(env, token, typ, dane) {
   return magazynTokenow(env, token).zapisz(token, typ, dane, Date.now() + TOKEN_TTL_MS);
 }
@@ -600,6 +645,7 @@ async function handleCallback(request, env) {
         const lockId = await linkStore.zarezerwujBlokade('account-links', 30_000);
         if (!lockId) return text('Łączenie kont jest chwilowo zajęte. Spróbuj ponownie za chwilę.', 503, { 'Retry-After': '2' });
         try {
+          await uzupelnijIndeksIdKickKV(env, await pobierzBroadcasterId(env));
           const discordKey = `link:discord:${pending.discord_id}`;
           const kickIdKey = `link:kick-id:${user.user_id}`;
           const kickNameKey = `link:kick:${username}`;
