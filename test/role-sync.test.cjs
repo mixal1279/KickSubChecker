@@ -10,6 +10,7 @@ const {
   isUnknownGuildMemberError,
   isTransientDiscordError,
   isTransientWorkerError,
+  getTransientSyncFailure,
 } = require('../role-sync.cjs');
 
 test('jawny status active nadaje rolę tylko gdy jej brakuje', () => {
@@ -127,4 +128,33 @@ test('przejściowe awarie Workera zatrzymują cykl synchronizacji', () => {
     { status: 400 }, { status: 401 }, { status: 403 },
     new Error('Nieprawidłowy payload Workera'),
   ]) assert.equal(isTransientWorkerError(error), false);
+});
+
+test('awaria Workera nie jest ukrywana przez równoczesny brak członka na Discordzie', () => {
+  const workerError = { status: 503, message: 'Worker unavailable' };
+  const unknownMember = { code: 10007, message: 'Unknown Member' };
+  const result = getTransientSyncFailure(
+    { status: 'rejected', reason: workerError },
+    { status: 'rejected', reason: unknownMember },
+  );
+  assert.equal(result.dependency, 'worker');
+  assert.equal(result.error, workerError);
+});
+
+test('przejściowa awaria Discorda jest wykrywana mimo trwałego błędu Workera', () => {
+  const discordError = { status: 429, message: 'Rate limited' };
+  const result = getTransientSyncFailure(
+    { status: 'rejected', reason: { status: 401 } },
+    { status: 'rejected', reason: discordError },
+  );
+  assert.equal(result.dependency, 'discord');
+  assert.equal(result.error, discordError);
+});
+
+test('brak błędów lub wyłącznie trwałe błędy nie są klasyfikowane jako awaria przejściowa', () => {
+  assert.equal(getTransientSyncFailure({ status: 'fulfilled' }, { status: 'fulfilled' }), null);
+  assert.equal(getTransientSyncFailure(
+    { status: 'rejected', reason: { status: 401 } },
+    { status: 'rejected', reason: { code: 10007 } },
+  ), null);
 });
