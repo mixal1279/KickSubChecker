@@ -58,6 +58,7 @@ function utworzEnv({ freeze = 'false', awariaZapisu = false } = {}) {
     },
     async zapiszOdswiezoneTokeny() { return false; },
     async zarezerwujBlokade() { return 'lock'; },
+    async odnówBlokade() { return true; },
     async zwolnijBlokade() { return true; },
   };
   const kv = new Map();
