@@ -73,6 +73,7 @@ async function uzupelnijIndeksIdKickKV(env, broadcasterId, odnówBlokade) {
     cursor = page.cursor;
   } while (true);
 
+  if (!await odnówBlokade()) throw new Error('Utracono blokadę przed zatwierdzeniem indeksu Kick ID.');
   await env.SUBS_KV.put(markerKey, '1');
 }
 async function zapiszTokenJednorazowy(env, token, typ, dane) {
