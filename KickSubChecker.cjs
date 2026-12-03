@@ -9,7 +9,7 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
-const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, getTransientSyncFailure } = require('./role-sync.cjs');
+const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, isFatalDiscordError, isFatalWorkerError, getTransientSyncFailure, getFatalSyncFailure } = require('./role-sync.cjs');
 const { CommandCooldowns } = require('./command-cooldowns.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
@@ -168,6 +168,18 @@ async function syncRoles(logFn = console.log) {
           }
           break;
         }
+        const fatalFailure = getFatalSyncFailure(dataResult, memberResult);
+        if (fatalFailure) {
+          stats.errors++;
+          if (fatalFailure.dependency === 'worker') {
+            workerUnavailable = true;
+            logFn(`Przerwano synchronizację: Worker odrzuca żądania (HTTP ${fatalFailure.error.status || fatalFailure.error.statusCode || '401/403'}). Sprawdź BOT_API_SECRET i autoryzację.`);
+          } else {
+            discordUnavailable = true;
+            logFn(`Przerwano synchronizację: Discord odmawia dostępu (HTTP ${fatalFailure.error.status || fatalFailure.error.statusCode || '403'}). Sprawdź uprawnienia bota i dostęp do serwera.`);
+          }
+          break;
+        }
         if (dataResult.status === 'rejected') throw dataResult.reason;
         if (memberResult.status === 'rejected') {
           if (isUnknownGuildMemberError(memberResult.reason)) continue; // Użytkownik nie należy już do serwera.
@@ -202,7 +214,7 @@ async function syncRoles(logFn = console.log) {
               await member.roles.remove(role, 'Potwierdzony brak aktywnej subskrypcji Kick'); stats.removed++;
             }
           } catch (discordError) {
-            if (isTransientDiscordError(discordError)) {
+            if (isTransientDiscordError(discordError) || isFatalDiscordError(discordError)) {
               discordUnavailable = true;
               stats.errors++;
               logFn(`Przerwano synchronizację: Discord API nie przyjęło zmiany roli dla ${username} (${discordError.message}).`);
@@ -214,10 +226,16 @@ async function syncRoles(logFn = console.log) {
           logFn(`Pominięto zmianę roli dla ${username}: brak wiarygodnych danych o subskrypcji.`);
         }
       } catch (error) {
-        if (isTransientWorkerError(error)) {
+        if (isTransientWorkerError(error) || isFatalWorkerError(error)) {
           workerUnavailable = true;
           stats.errors++;
-          logFn(`Przerwano synchronizację: Cloudflare Worker jest chwilowo niedostępny (${error.message}).`);
+          logFn(`Przerwano synchronizację: Cloudflare Worker jest niedostępny lub odrzuca żądania (${error.message}).`);
+          break;
+        }
+        if (isFatalDiscordError(error)) {
+          discordUnavailable = true;
+          stats.errors++;
+          logFn(`Przerwano synchronizację: Discord odmawia dostępu (${error.message}). Sprawdź uprawnienia bota.`);
           break;
         }
         stats.errors++;
