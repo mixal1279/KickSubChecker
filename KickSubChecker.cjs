@@ -9,7 +9,7 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
-const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError } = require('./role-sync.cjs');
+const { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError } = require('./role-sync.cjs');
 const { CommandCooldowns } = require('./command-cooldowns.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
@@ -111,6 +111,7 @@ async function syncRoles(logFn = console.log) {
   if (syncRunning) return { checked: 0, added: 0, removed: 0, errors: 0, skipped: true };
   syncRunning = true;
   const stats = { checked: 0, added: 0, removed: 0, errors: 0 };
+  let discordUnavailable = false;
   try {
     const config = loadConfig();
     if (!config.guildId || !config.roleId) {
@@ -139,39 +140,55 @@ async function syncRoles(logFn = console.log) {
       if (!/^\d{17,20}$/.test(discordId) || (!USERNAME_RE.test(username) && !/^[0-9]{1,32}$/.test(kickUserId))) { stats.errors++; continue; }
       stats.checked++;
       try {
-        const [data, memberResult] = await Promise.all([
+        const [dataResult, memberResult] = await Promise.allSettled([
           checkSub(username, kickUserId || null),
-          guild.members.fetch(discordId).then(member => ({ member }), error => ({ error })),
+          guild.members.fetch(discordId),
         ]);
-        if (memberResult.error) {
-          if (isUnknownGuildMemberError(memberResult.error)) continue; // Użytkownik nie należy już do serwera.
-          throw memberResult.error; // Błędy API/sieci muszą trafić do stats.errors.
+        if (memberResult.status === 'rejected') {
+          if (isUnknownGuildMemberError(memberResult.reason)) continue; // Użytkownik nie należy już do serwera.
+          if (isTransientDiscordError(memberResult.reason)) {
+            discordUnavailable = true;
+            stats.errors++;
+            logFn(`Przerwano synchronizację: Discord API jest chwilowo niedostępne (${memberResult.reason.message}).`);
+            break;
+          }
+          throw memberResult.reason;
         }
-        const member = memberResult.member;
+        if (dataResult.status === 'rejected') throw dataResult.reason;
+        const data = dataResult.value;
+        const member = memberResult.value;
         const hasRole = member.roles.cache.has(role.id);
         // Brak rekordu lub niepoprawne dane oznaczają status nieznany, a nie brak subskrypcji.
         // Dla starszej wersji Workera false nie wystarcza do odebrania roli.
         const status = resolveSubscriptionStatus(data);
         const action = decideRoleAction(status, hasRole);
         if (action === 'add' || action === 'remove') {
-          // Re-read subscription state; the first result may have become stale.
-          const latestStatus = resolveSubscriptionStatus(await checkSub(username, kickUserId || null));
-          if (!isStatusStillCurrent(action, latestStatus)) {
-            logFn(`Pominięto zmianę roli dla ${username}: status subskrypcji zmienił się lub jest nieznany.`);
-            continue;
-          }
-          // Validate the mapping last, immediately before changing Discord permissions.
-          // Discord and the Worker cannot share a transaction, so this minimizes (but
-          // cannot eliminate) the relink race window.
+          // Check the link first, then re-read subscription status immediately before
+          // the Discord mutation. This narrows the renewal/expiry race window.
           const currentLink = await workerRequest(`/api/link?discord_id=${encodeURIComponent(discordId)}`);
           if (!isSameLinkedAccount(link, currentLink)) {
             logFn(`Pominięto zmianę roli dla ${username}: konto Kick zostało zmienione lub odłączone podczas synchronizacji.`);
             continue;
           }
-          if (action === 'add') {
-            await member.roles.add(role, 'Aktywna subskrypcja Kick'); stats.added++;
-          } else {
-            await member.roles.remove(role, 'Potwierdzony brak aktywnej subskrypcji Kick'); stats.removed++;
+          const latestStatus = resolveSubscriptionStatus(await checkSub(username, kickUserId || null));
+          if (!isStatusStillCurrent(action, latestStatus)) {
+            logFn(`Pominięto zmianę roli dla ${username}: status subskrypcji zmienił się lub jest nieznany.`);
+            continue;
+          }
+          try {
+            if (action === 'add') {
+              await member.roles.add(role, 'Aktywna subskrypcja Kick'); stats.added++;
+            } else {
+              await member.roles.remove(role, 'Potwierdzony brak aktywnej subskrypcji Kick'); stats.removed++;
+            }
+          } catch (discordError) {
+            if (isTransientDiscordError(discordError)) {
+              discordUnavailable = true;
+              stats.errors++;
+              logFn(`Przerwano synchronizację: Discord API nie przyjęło zmiany roli dla ${username} (${discordError.message}).`);
+              break;
+            }
+            throw discordError;
           }
         } else if (status === 'unknown') {
           logFn(`Pominięto zmianę roli dla ${username}: brak wiarygodnych danych o subskrypcji.`);
@@ -179,6 +196,7 @@ async function syncRoles(logFn = console.log) {
       } catch (error) { stats.errors++; logFn(`Błąd synchronizacji ${username}: ${error.message}`); }
     }
     // Nie odbieramy ról użytkownikom bez połączenia konta.
+    if (discordUnavailable) logFn('Pozostałe konta zostaną sprawdzone przy następnej synchronizacji.');
     logFn(`Synchronizacja: sprawdzono ${stats.checked}, nadano ${stats.added}, zdjęto ${stats.removed}, błędów ${stats.errors}.`);
     return stats;
   } catch (error) {
