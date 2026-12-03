@@ -14,6 +14,7 @@ const {
   isFatalWorkerError,
   getTransientSyncFailure,
   getFatalSyncFailure,
+  applyRoleMutation,
 } = require('../role-sync.cjs');
 
 test('jawny status active nadaje rolę tylko gdy jej brakuje', () => {
@@ -193,4 +194,65 @@ test('brak dostępu Discorda zatrzymuje synchronizację zamiast powtarzać fetch
   );
   assert.equal(result.dependency, 'discord');
   assert.equal(result.error, discordError);
+});
+
+
+test('timeout po nadaniu roli jest uznawany za sukces, jeśli świeży REST potwierdzi rolę', async () => {
+  let hasRole = false;
+  const result = await applyRoleMutation({
+    mutate: async () => {
+      hasRole = true; // Discord zastosował zmianę, ale odpowiedź zaginęła.
+      throw new TypeError('fetch failed');
+    },
+    fetchFreshMember: async () => ({ roles: { cache: { has: (id) => id === 'subscriber' && hasRole } } }),
+    roleId: 'subscriber',
+    desiredHasRole: true,
+  });
+  assert.equal(result.status, 'applied_after_timeout');
+  assert.equal(hasRole, true);
+});
+
+test('timeout po odebraniu roli jest potwierdzany świeżym odczytem REST', async () => {
+  let hasRole = true;
+  const result = await applyRoleMutation({
+    mutate: async () => {
+      hasRole = false;
+      const error = new Error('request timed out');
+      error.status = 503;
+      throw error;
+    },
+    fetchFreshMember: async () => ({ roles: { cache: { has: () => hasRole } } }),
+    roleId: 'subscriber',
+    desiredHasRole: false,
+  });
+  assert.equal(result.status, 'applied_after_timeout');
+  assert.equal(hasRole, false);
+});
+
+test('timeout bez zastosowanej zmiany zatrzymuje synchronizację jako niepotwierdzony', async () => {
+  const result = await applyRoleMutation({
+    mutate: async () => { throw Object.assign(new Error('timeout'), { status: 504 }); },
+    fetchFreshMember: async () => ({ roles: { cache: { has: () => false } } }),
+    roleId: 'subscriber',
+    desiredHasRole: true,
+  });
+  assert.equal(result.status, 'unconfirmed');
+});
+
+test('nieudany świeży odczyt po timeoutcie nie pozwala uznać zmiany za sukces', async () => {
+  const verificationError = Object.assign(new Error('REST unavailable'), { status: 503 });
+  const result = await applyRoleMutation({
+    mutate: async () => { throw Object.assign(new Error('timeout'), { status: 504 }); },
+    fetchFreshMember: async () => { throw verificationError; },
+    roleId: 'subscriber',
+    desiredHasRole: true,
+  });
+  assert.equal(result.status, 'unconfirmed');
+  assert.equal(result.verificationError, verificationError);
+});
+
+test('pełny reconcile po restarcie nie powiela poprawnie zastosowanej zmiany roli', () => {
+  // Po restarcie bot odczytuje faktyczny stan z Discord REST i wylicza brak operacji.
+  assert.equal(decideRoleAction('active', true), 'none');
+  assert.equal(decideRoleAction('inactive', false), 'none');
 });
