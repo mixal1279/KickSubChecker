@@ -35,8 +35,10 @@ jobs:
           node-version: 24
       - name: Zainstaluj zablokowane zależności
         run: npm ci --no-audit --no-fund
-      - name: Sprawdź składnię
-        run: npm run check
+      - name: Sprawdź składnię backendu i kandydata produkcyjnego
+        run: |
+          npm run check
+          node --check production-candidate/worker.js
       - name: Uruchom testy
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
