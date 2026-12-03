@@ -9,7 +9,7 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
-const { resolveSubscriptionStatus, decideRoleAction } = require('./role-sync.cjs');
+const { resolveSubscriptionStatus, decideRoleAction, isSameLinkedAccount } = require('./role-sync.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
 const SYNC_INTERVAL_MS = 10 * 60 * 1000;
@@ -124,10 +124,19 @@ async function syncRoles(logFn = console.log) {
         // Dla starszej wersji Workera false nie wystarcza do odebrania roli.
         const status = resolveSubscriptionStatus(data);
         const action = decideRoleAction(status, hasRole);
-        if (action === 'add') {
-          await member.roles.add(role, 'Aktywna subskrypcja Kick'); stats.added++;
-        } else if (action === 'remove') {
-          await member.roles.remove(role, 'Potwierdzony brak aktywnej subskrypcji Kick'); stats.removed++;
+        if (action === 'add' || action === 'remove') {
+          // The /api/links response is only a snapshot. Re-read the current
+          // Discord -> Kick mapping immediately before changing permissions.
+          const currentLink = await workerRequest(`/api/link?discord_id=${encodeURIComponent(discordId)}`);
+          if (!isSameLinkedAccount(link, currentLink)) {
+            logFn(`Pominięto zmianę roli dla ${username}: konto Kick zostało zmienione lub odłączone podczas synchronizacji.`);
+            continue;
+          }
+          if (action === 'add') {
+            await member.roles.add(role, 'Aktywna subskrypcja Kick'); stats.added++;
+          } else {
+            await member.roles.remove(role, 'Potwierdzony brak aktywnej subskrypcji Kick'); stats.removed++;
+          }
         } else if (status === 'unknown') {
           logFn(`Pominięto zmianę roli dla ${username}: brak wiarygodnych danych o subskrypcji.`);
         }
