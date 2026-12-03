@@ -568,6 +568,17 @@ export function utworzRepozytoriumD1(db) {
               AND lease_expires_at_ms > ${terazD1}
           )
         `).bind(kanal, sourceKey, teraz, kanal, klucz, kanal, leaseToken),
+        // CHECK(phase) wymusza rollback całej paczki, jeśli lease wygasł
+        // po zapisie subskrypcji, ale przed zapisaniem markera.
+        db.prepare(`
+          INSERT INTO migration_items (broadcaster_id, phase, source_key, imported_at_ms)
+          SELECT ?, '__lease_lost__', ?, ?
+          WHERE NOT EXISTS (
+            SELECT 1 FROM migration_runs
+            WHERE broadcaster_id = ? AND status = 'running' AND lease_token = ?
+              AND lease_expires_at_ms > ${terazD1}
+          )
+        `).bind(kanal, sourceKey, teraz, kanal, leaseToken),
         db.prepare(`
           SELECT CASE WHEN EXISTS (
             SELECT 1 FROM migration_runs
@@ -584,7 +595,7 @@ export function utworzRepozytoriumD1(db) {
         `).bind(kanal, leaseToken, klucz, kanal, sourceKey),
       ]);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Idempotentny import subskrypcji (operacja ${i + 1})`));
-      const imported = Number(wyniki[2]?.results?.[0]?.imported ?? -1);
+      const imported = Number(wyniki[3]?.results?.[0]?.imported ?? -1);
       if (imported < 0) throw new Error('Utracono lease migracji podczas importu subskrypcji.');
       return imported === 1;
     },
