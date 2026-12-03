@@ -21,6 +21,7 @@ describe("OAuthTokenStore — runtime workerd i SQLite", () => {
       "kv_webhook_events",
       "migration_preflight_ids",
       "migration_preflight_sessions",
+      "oauth_committed_generation",
       "oauth_credentials",
       "oauth_generation",
       "oauth_locks",
