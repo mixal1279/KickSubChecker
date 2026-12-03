@@ -165,6 +165,30 @@ async function getJson(backend, path, options = {}) {
   return { status: response.status, body: await response.json() };
 }
 
+async function getAllLinks(backend, options = {}) {
+  const env = utworzEnv(backend, options);
+  const links = [];
+  let cursor = null;
+  let status = null;
+  let pages = 0;
+  do {
+    const params = new URLSearchParams({ limit: '100' });
+    if (cursor) params.set('cursor', cursor);
+    const response = await worker.fetch(new Request(`https://worker.test/api/links?${params}`, {
+      headers: { Authorization: 'Bearer contract-test-secret' },
+    }), env);
+    status = response.status;
+    const body = await response.json();
+    if (status !== 200 || !Array.isArray(body.links)) return { status, body, pages };
+    links.push(...body.links);
+    cursor = body.next_cursor || null;
+    pages++;
+    if (pages > 20) throw new Error('Paginacja /api/links nie zakończyła się.');
+    if (cursor && body.links.length === 0) throw new Error('Paginacja zwróciła kursor bez rekordów.');
+  } while (cursor);
+  return { status, body: { links }, pages };
+}
+
 test('kontrakt /api/check jest zgodny między KV i D1', async () => {
   const kv = await getJson('kv', `/api/check?user_id=${kickUserId}&username=ParityUser`);
   const d1 = await getJson('d1', `/api/check?user_id=${kickUserId}&username=ParityUser`);
@@ -213,14 +237,16 @@ test('kontrakt /api/links zachowuje strukturę listy powiązań', async () => {
   }]);
 });
 test('paginacja /api/links D1 nie duplikuje rekordów przy wstawieniu przed kursorem', async () => {
-  const kv = await getJson('kv', '/api/links', { linkCount: 1001 });
-  const d1 = await getJson('d1', '/api/links', {
+  const kv = await getAllLinks('kv', { linkCount: 1001 });
+  const d1 = await getAllLinks('d1', {
     linkCount: 1001, mutateD1AfterFirstPage: true,
   });
   assert.equal(kv.status, 200);
   assert.equal(d1.status, 200);
   assert.equal(kv.body.links.length, 1001);
   assert.equal(d1.body.links.length, 1001);
+  assert.ok(kv.pages > 1);
+  assert.ok(d1.pages > 1);
   assert.equal(new Set(d1.body.links.map(item => item.discord_id)).size, 1001);
   assert.equal(d1.body.links.some(item => item.username === 'InsertedDuringPagination'), false);
 });
