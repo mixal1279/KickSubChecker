@@ -286,7 +286,7 @@ test('legacy /ljay-live callback przechodzi walidację generacji i zapisuje toke
   await zMockowanymFetch(async (url, options = {}) => {
     if (String(url).includes('/oauth/token')) {
       const body = new URLSearchParams(options.body);
-      assert.equal(body.get('code_verifier'), verifier);
+      assert.equal(body.get('code_verifier'), pending.dane.verifier);
       return odpowiedzKick({ access_token: 'legacy-access', refresh_token: 'legacy-refresh', expires_in: 3600 });
     }
     if (String(url).includes('/public/v1/users')) {
