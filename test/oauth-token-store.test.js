@@ -221,7 +221,9 @@ function utworzMagazyn() {
         return { toArray: () => [] };
       }
       if (q.startsWith('DELETE FROM OAUTH_TOKENS WHERE WYGASA_AT <= ?')) {
-        for (const [token, wpis] of dane) if (wpis.wygasa_at <= args[0]) dane.delete(token);
+        for (const [token, wpis] of dane) {
+          if (wpis.wygasa_at <= args[0] && (wpis.rezerwacja_do == null || wpis.rezerwacja_do <= args[1])) dane.delete(token);
+        }
         return { toArray: () => [] };
       }
       if (q.startsWith('UPDATE OAUTH_TOKENS SET REZERWACJA_ID = ?, REZERWACJA_DO = ?')) {
@@ -238,8 +240,9 @@ function utworzMagazyn() {
         wpis.rezerwacja_do = null;
         return { toArray: () => [{ token }] };
       }
-      if (q.startsWith('SELECT MIN(WYGASA_AT)')) {
-        const wartosci = [...dane.values()].map((x) => x.wygasa_at);
+      if (q.startsWith('SELECT MIN(CASE WHEN REZERWACJA_DO')) {
+        const wartosci = [...dane.values()].map((x) =>
+          x.rezerwacja_do != null && x.rezerwacja_do > args[0] ? x.rezerwacja_do : x.wygasa_at);
         return { toArray: () => [{ najblizsze: wartosci.length ? Math.min(...wartosci) : null }] };
       }
       throw new Error('Nieobsługiwane SQL w teście: ' + tekst);
@@ -387,11 +390,11 @@ test('token wygasły jest usuwany i nie może być użyty', async () => {
   assert.equal(await magazyn.zuzyj(token, 'owner-start'), null);
 });
 
-test('token o innym typie jest kasowany bez ujawnienia danych', async () => {
+test('token o innym typie nie jest usuwany i nadal działa pod poprawnym typem', async () => {
   const { magazyn } = utworzMagazyn();
   await magazyn.zapisz(token, 'link-start', { discord_id: '12345678901234567' }, Date.now() + 60_000);
   assert.equal(await magazyn.zuzyj(token, 'oauth-state'), null);
-  assert.equal(await magazyn.zuzyj(token, 'link-start'), null);
+  assert.deepEqual(await magazyn.zuzyj(token, 'link-start'), { discord_id: '12345678901234567' });
 });
 
 test('nie pozwala nadpisać istniejącego tokena', async () => {
@@ -615,6 +618,31 @@ test('zapis tokenów odrzuca nieprawidłowe dane', async () => {
   const { magazyn } = utworzMagazyn();
   await assert.rejects(magazyn.zapiszTokeny({ access_token: 'a', refresh_token: '', expires_at: 1 }), /tokenów/);
   await assert.rejects(magazyn.zainicjujTokeny({ access_token: 'a', refresh_token: 'r', expires_at: 0 }), /tokenów/);
+});
+
+test('alarm zachowuje OAuth state z aktywną rezerwacją aż callback ją zakończy', async () => {
+  const { magazyn, dane, pobierzAlarm } = utworzMagazyn();
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    await magazyn.zapisz(token, 'oauth-state', { verifier: 'pkce' }, now + 1_000);
+    const rezerwacja = await magazyn.zarezerwuj(token, 'oauth-state', 5_000);
+    assert.ok(rezerwacja);
+
+    now += 1_500;
+    assert.equal(await magazyn.zarezerwuj(token, 'oauth-state'), null, 'po TTL nie wolno rozpocząć drugiej rezerwacji');
+    assert.equal(dane.has(token), true, 'druga próba nie może usunąć aktywnej rezerwacji');
+
+    await magazyn.alarm();
+    assert.equal(dane.has(token), true, 'alarm zachowuje token z aktywną rezerwacją');
+    assert.equal(pobierzAlarm(), dane.get(token).rezerwacja_do);
+
+    assert.equal(await magazyn.zakoncz(token, 'oauth-state', rezerwacja.id), true);
+    assert.equal(dane.has(token), false);
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test('alarm usuwa wygasłe tokeny i ustawia termin kolejnego czyszczenia', async () => {
