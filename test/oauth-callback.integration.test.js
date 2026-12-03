@@ -66,6 +66,7 @@ function utworzEnv({ freeze = 'false', awariaZapisu = false } = {}) {
     freeze,
     zdarzenia,
     wpisy,
+    kv,
     pobierzTokeny: () => tokeny,
     OAUTH_TOKENS: {
       getByName(nazwa) {
@@ -187,11 +188,11 @@ function przygotujCallback(env, dane = {}) {
   env.OAUTH_TOKENS.getByName = () => env._magazyn;
 }
 
-async function dodajState(env, { owner = true, discord_id = null, expected_username = null } = {}) {
+async function dodajState(env, { owner = true, discord_id = null, expected_username = null, stateToken = state } = {}) {
   const magazyn = env.OAUTH_TOKENS.getByName('token-S');
   const generacja = owner ? await env.OAUTH_TOKENS.getByName('refresh-owner').nowaGeneracjaOAuth() : null;
   // Fixture wystawia metodę zapisu przez ten sam interfejs DO co Worker.
-  return magazyn.zapisz(state, 'oauth-state', {
+  return magazyn.zapisz(stateToken, 'oauth-state', {
     verifier, owner, discord_id, expected_username, created_at: Date.now(),
     ...(owner ? { generacja } : {}),
   }, Date.now() + 600_000);
@@ -474,4 +475,72 @@ test('callback OAuth D1 mapuje konflikt unikalnego Kick User ID na HTTP 409', as
     assert.equal(response.status, 409);
   });
   assert.ok(env.d1Operacje.some(x => x.typ === 'batch'));
+});
+
+
+test('callback KV zapisuje indeks po stabilnym Kick ID i blokuje duplikat mimo zmiany nicku', async () => {
+  const env = utworzEnv();
+  const firstState = 'StateToken_123456789012346';
+  const secondState = 'StateToken_123456789012347';
+  await dodajState(env, { owner: false, discord_id: '123456789012345678', stateToken: firstState });
+  await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
+    ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
+    : odpowiedzKick({ data: [{ user_id: '987654321', username: 'FirstNick' }] }), async () => {
+    const response = await worker.fetch(request(`/callback?code=${code}&state=${firstState}`), env);
+    assert.equal(response.status, 200);
+  });
+
+  assert.equal(JSON.parse(env.kv.get('link:kick-id:987654321')).discord_id, '123456789012345678');
+  assert.equal(JSON.parse(env.kv.get('link:kick:firstnick')).kick_user_id, '987654321');
+
+  await dodajState(env, { owner: false, discord_id: '123456789012345679', stateToken: secondState });
+  await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
+    ? odpowiedzKick({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+    : odpowiedzKick({ data: [{ user_id: '987654321', username: 'RenamedNick' }] }), async () => {
+    const response = await worker.fetch(request(`/callback?code=${code}&state=${secondState}`), env);
+    assert.equal(response.status, 409);
+  });
+  assert.equal(env.kv.has('link:discord:123456789012345679'), false);
+  assert.equal(env.kv.has('link:kick-id:987654321'), true);
+});
+
+test('callback KV przy relinkowaniu usuwa poprzednie indeksy nicku i Kick ID', async () => {
+  const env = utworzEnv();
+  const discordId = '123456789012345678';
+  env.kv.set(`link:discord:${discordId}`, JSON.stringify({
+    discord_id: discordId, username: 'OldNick', kick_user_id: '111222333',
+  }));
+  env.kv.set('link:kick:oldnick', JSON.stringify({
+    discord_id: discordId, username: 'OldNick', kick_user_id: '111222333',
+  }));
+  env.kv.set('link:kick-id:111222333', JSON.stringify({
+    discord_id: discordId, username: 'OldNick', kick_user_id: '111222333',
+  }));
+  const stateToken = 'StateToken_123456789012348';
+  await dodajState(env, { owner: false, discord_id: discordId, stateToken });
+  await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
+    ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
+    : odpowiedzKick({ data: [{ user_id: '987654321', username: 'NewNick' }] }), async () => {
+    const response = await worker.fetch(request(`/callback?code=${code}&state=${stateToken}`), env);
+    assert.equal(response.status, 200);
+  });
+  assert.equal(env.kv.has('link:kick:oldnick'), false);
+  assert.equal(env.kv.has('link:kick-id:111222333'), false);
+  assert.equal(JSON.parse(env.kv.get('link:kick-id:987654321')).discord_id, discordId);
+  assert.equal(JSON.parse(env.kv.get(`link:discord:${discordId}`)).kick_user_id, '987654321');
+});
+
+test('callback KV zachowawczo blokuje kolizję nicku z legacy rekordem bez Kick ID', async () => {
+  const env = utworzEnv();
+  env.kv.set('link:kick:legacyname', JSON.stringify({
+    discord_id: '123456789012345679', username: 'LegacyName',
+  }));
+  const stateToken = 'StateToken_123456789012349';
+  await dodajState(env, { owner: false, discord_id: '123456789012345678', stateToken });
+  await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
+    ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
+    : odpowiedzKick({ data: [{ user_id: '987654321', username: 'LegacyName' }] }), async () => {
+    const response = await worker.fetch(request(`/callback?code=${code}&state=${stateToken}`), env);
+    assert.equal(response.status, 409);
+  });
 });
