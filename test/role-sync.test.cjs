@@ -105,7 +105,7 @@ test('świeży status subskrypcji musi potwierdzić nadanie i odebranie roli', (
 
 test('przejściowe awarie Discorda zatrzymują synchronizację zamiast masowo ponawiać żądania', () => {
   for (const error of [
-    { status: 503 }, { statusCode: 502 }, { status: 429 },
+    { status: 408 }, { status: 425 }, { status: 503 }, { statusCode: 502 }, { status: 429 },
     { code: 'ECONNRESET' }, { cause: { code: 'ETIMEDOUT' } },
     { name: 'AbortError' }, { name: 'FetchError' },
   ]) assert.equal(isTransientDiscordError(error), true);
