@@ -880,6 +880,13 @@ async function handleRegisterEvents(request, env) {
       data.data.map(({ name, subscription_id }) => [name, subscription_id]),
     );
     await env.SUBS_KV.put('kick:webhook:subscription_ids', JSON.stringify(identyfikatory));
+    // Zachowujemy krótki okres przejściowy dla wcześniej zarejestrowanych
+    // webhooków, których ID nie było zapisane w starej wersji KV.
+    await env.SUBS_KV.put(
+      'kick:webhook:subscription_ids:strict_after',
+      String(Date.now() + 12 * 60 * 60 * 1000),
+    );
+    await env.SUBS_KV.delete('kick:webhook:subscription_ids:bootstrap_started_at');
     return json({
       success: true,
       broadcaster_user_id: broadcasterId,
@@ -953,16 +960,30 @@ async function handleWebhook(request, env) {
     return text('Broadcaster mismatch', 403);
   }
   const zapisaneSubskrypcje = await env.SUBS_KV.get('kick:webhook:subscription_ids', 'json');
+  const poprawneSubscriptionId = /^[A-Za-z0-9-]{1,128}$/.test(subscriptionId);
+  if (!poprawneSubscriptionId) return text('Unknown webhook subscription', 403);
   if (zapisaneSubskrypcje === null) {
-    if (!subscriptionId || subscriptionId.length > 128) return text('Unknown webhook subscription', 403);
-    console.warn('Webhook subscription map is not initialized; accepting signed event for pinned broadcaster.');
+    const bootstrapKey = 'kick:webhook:subscription_ids:bootstrap_started_at';
+    let bootstrapStartedAt = Number(await env.SUBS_KV.get(bootstrapKey));
+    if (!Number.isSafeInteger(bootstrapStartedAt) || bootstrapStartedAt <= 0) {
+      bootstrapStartedAt = Date.now();
+      await env.SUBS_KV.put(bootstrapKey, String(bootstrapStartedAt));
+    }
+    if (Date.now() - bootstrapStartedAt > 12 * 60 * 60 * 1000) {
+      return text('Webhook subscription map bootstrap expired', 403);
+    }
+    console.warn('Webhook subscription map is not initialized; accepting signed event for pinned broadcaster during bootstrap.');
   } else if (!walidujIdSubskrypcjiWebhooka(subscriptionId, eventType, zapisaneSubskrypcje)) {
-    console.warn('Odrzucono webhook z nieznanym ID subskrypcji:', {
-      eventId: verification.id,
-      eventType,
-      subscriptionId: subscriptionId || null,
-    });
-    return text('Unknown webhook subscription', 403);
+    const strictAfter = Number(await env.SUBS_KV.get('kick:webhook:subscription_ids:strict_after'));
+    if (!Number.isSafeInteger(strictAfter) || Date.now() >= strictAfter) {
+      console.warn('Odrzucono webhook z nieznanym ID subskrypcji:', {
+        eventId: verification.id,
+        eventType,
+        subscriptionId,
+      });
+      return text('Unknown webhook subscription', 403);
+    }
+    console.warn('Accepting signed webhook with previous subscription ID during registration grace period.');
   }
   
   if (repo) {
