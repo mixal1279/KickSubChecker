@@ -101,6 +101,16 @@ function getFatalSyncFailure(dataResult, memberResult) {
   return null;
 }
 
+function isUnknownGuildError(error) {
+  const code = Number(error?.code ?? error?.rawError?.code);
+  return code === 10004; // Discord API: Unknown Guild.
+}
+
+function isUnknownRoleError(error) {
+  const code = Number(error?.code ?? error?.rawError?.code);
+  return code === 10011; // Discord API: Unknown Role.
+}
+
 function isUnknownGuildMemberError(error) {
   const code = Number(error?.code ?? error?.rawError?.code);
   return code === 10007; // Discord API: Unknown Member (user left the guild).
@@ -118,4 +128,4 @@ function isSameLinkedAccount(snapshot, current) {
   return Boolean(snapshotUsername && currentUsername && snapshotUsername === currentUsername);
 }
 
-module.exports = { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, isFatalDiscordError, isFatalWorkerError, getTransientSyncFailure, getFatalSyncFailure, applyRoleMutation };
+module.exports = { resolveSubscriptionStatus, decideRoleAction, isStatusStillCurrent, isSameLinkedAccount, isUnknownGuildError, isUnknownRoleError, isUnknownGuildMemberError, isTransientDiscordError, isTransientWorkerError, isFatalDiscordError, isFatalWorkerError, getTransientSyncFailure, getFatalSyncFailure, applyRoleMutation };
