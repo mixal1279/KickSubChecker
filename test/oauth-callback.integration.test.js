@@ -479,6 +479,7 @@ test('callback mapuje błąd token endpointu na 502 i zwalnia rezerwację state'
   assert.equal(env.pobierzTokeny(), null);
   assert.equal(env.zdarzenia.some((x) => x.operacja === 'zapisz-tokeny'), false);
   assert.ok(env.wpisy.has(state), 'state powinien być możliwy do ponowienia po błędzie wymiany');
+  assert.equal(env.wpisy.get(state).rezerwacja, null, 'rezerwacja state musi zostać zwolniona');
 });
 
 test('callback nie zapisuje niekompletnej odpowiedzi token endpointu', async () => {
