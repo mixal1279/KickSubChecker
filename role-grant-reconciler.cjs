@@ -177,11 +177,7 @@ function createRoleGrantReconciler({
       }
       const guild = await client.guilds.fetch(config.guildId);
       const role = await guild.roles.fetch(config.roleId);
-      const botMember = await guild.members.fetchMe();
-      if (!role || role.managed || !botMember.permissions.has(manageRolesPermission)
-        || role.position >= botMember.roles.highest.position) {
-        throw new Error('Bot nie może zarządzać skonfigurowaną rolą Discord.');
-      }
+      if (!role) throw new Error('Skonfigurowana rola Discord nie istnieje.');
 
       // Reconcile desired grants only from Worker-verified D1 identity and subscription data.
       let cursor = null;
