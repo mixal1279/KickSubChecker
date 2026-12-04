@@ -236,7 +236,7 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
           }),
         });
         await interaction.reply({
-          content: \`Rola **\${role.name}** została zapisana dla tego serwera w trwałej konfiguracji D1. Synchronizacja obejmuje wszystkie skonfigurowane serwery.\`,
+          content: 'Rola **' + role.name + '** została zapisana dla tego serwera w trwałej konfiguracji D1. Synchronizacja obejmuje wszystkie skonfigurowane serwery.',
           ephemeral: true,
         });
       } catch (error) {
@@ -247,7 +247,7 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
         }
         saveConfig({ ...obecna, guildId: interaction.guildId, roleId: role.id });
         await interaction.reply({
-          content: \`Rola **\${role.name}** została ustawiona lokalnie w trybie legacy. Tryb D1 obsługuje wiele serwerów.\`,
+          content: 'Rola **' + role.name + '** została ustawiona lokalnie w trybie legacy. Tryb D1 obsługuje wiele serwerów.',
           ephemeral: true,
         });
       }
