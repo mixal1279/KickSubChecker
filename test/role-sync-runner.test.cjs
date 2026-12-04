@@ -302,10 +302,10 @@ function makeDurableQueueHarness({
     },
   };
   const guildFor = (guildId) => ({
-    roles: { fetch: async () => role },
+    roles: { fetch: async () => roleMissing ? null : role },
     members: {
       fetchMe: async () => ({
-        permissions: { has: () => true },
+        permissions: { has: () => hasManageRoles },
         roles: { highest: { position: 10, name: 'Bot' } },
       }),
       fetch: async () => {
@@ -350,7 +350,7 @@ function makeDurableQueueHarness({
     client, loadConfig: () => ({ guildId: null, roleId: null }),
     workerRequest, checkSub, manageRolesPermission: 32,
   });
-  return { run, calls, roleSet };
+  return { run, calls, roleSet, tasks: () => taskList };
 }
 
 test('durable grant is claimed, checked against current identity, and confirmed by fresh REST', async () => {
