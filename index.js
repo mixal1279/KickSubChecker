@@ -692,6 +692,7 @@ async function handleCallback(request, env) {
     return text('Nie udało się zakończyć autoryzacji Kick. Jeśli błąd się powtórzy, uruchom autoryzację ponownie.', 502);
   }
   if (pending.discord_id) {
+    let subscriptionBackfillPending = false;
     try {
       const user = await kickCurrentUser(tokens.access_token, 10_000);
       const username = user.username.toLowerCase();
@@ -819,7 +820,6 @@ async function handleCallback(request, env) {
     } catch (error) { console.error('Błąd łączenia konta Kick:', error.message); return text('Nie udało się zweryfikować konta Kick. Spróbuj ponownie.', 502); }
   }
   if (!pending.owner) return text('Nieprawidłowy przepływ OAuth. Uruchom autoryzację ponownie.', 400);
-  let subscriptionBackfillPending = false;
   try {
     // Tokeny właściciela są przechowywane atomowo w SQLite Durable Object.
     const owner = await kickCurrentUser(tokens.access_token);
