@@ -795,21 +795,31 @@ async function handleCallback(request, env) {
           }
           // Backfill wykonujemy jeszcze pod blokadą powiązań. Funkcja pobiera
           // wspólny lease subskrypcji, współdzielony z webhookami KV.
-          await uzupelnijIdSubskrypcjiPoNickuKV(env, {
-            broadcasterId: await pobierzBroadcasterId(env),
-            discordUserId: pending.discord_id,
-            kickUserId: user.user_id, kickUsername: username,
-          });
+          try {
+            await uzupelnijIdSubskrypcjiPoNickuKV(env, {
+              broadcasterId: await pobierzBroadcasterId(env),
+              discordUserId: pending.discord_id,
+              kickUserId: user.user_id, kickUsername: username,
+            });
+          } catch (error) {
+            // The account link is already committed. A busy subscription lease
+            // must not turn a successful OAuth link into a misleading 502.
+            subscriptionBackfillPending = true;
+            console.error('Konto Kick połączono, ale backfill subskrypcji wymaga ponowienia:', error.message);
+          }
         } finally {
           await linkStore.zwolnijBlokade('account-links', lockId).catch((error) => {
             console.error('Nie udało się zwolnić blokady powiązań KV:', error.message);
           });
         }
       }
-      return text(`Połączono konto Kick @${username}. Możesz wrócić na Discorda; rola zostanie zsynchronizowana w ciągu 10 minut.`);
+      return text(subscriptionBackfillPending
+        ? `Połączono konto Kick @${username}, ale aktualizacja danych subskrypcji jest opóźniona. Jeśli rola nie pojawi się w ciągu 10 minut, uruchom /polacz-konto ponownie.`
+        : `Połączono konto Kick @${username}. Możesz wrócić na Discorda; rola zostanie zsynchronizowana w ciągu 10 minut.`);
     } catch (error) { console.error('Błąd łączenia konta Kick:', error.message); return text('Nie udało się zweryfikować konta Kick. Spróbuj ponownie.', 502); }
   }
   if (!pending.owner) return text('Nieprawidłowy przepływ OAuth. Uruchom autoryzację ponownie.', 400);
+  let subscriptionBackfillPending = false;
   try {
     // Tokeny właściciela są przechowywane atomowo w SQLite Durable Object.
     const owner = await kickCurrentUser(tokens.access_token);
