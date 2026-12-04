@@ -232,6 +232,11 @@ Ważne obserwacje z audytu KV:
 - jeden Kick User ID występuje pod więcej niż jednym nickiem. To może być poprawna zmiana nicku; migracja po stabilnym ID powinna scalać uprawnienie według najpóźniejszego `expires_at`, a nie traktować nicków jako dwóch osób.
 - istnieje jeden kanoniczny rekord powiązania Discord. Nie wykonano napraw ani zapisów w KV.
 
+Dodatkowa kontrola tożsamości kanału:
+- W produkcyjnym KV istnieje klucz `ljay:tokens`, ale nie istnieje `config:broadcaster_id`; wartość tokena nie była odczytywana.
+- Produkcyjny Worker nie ma zmiennej `KICK_BROADCASTER_ID`. W repo `wrangler.toml` oczekuje `78095619`, lecz nie zostało to jeszcze potwierdzone przez autoryzowany token właściciela.
+- Pierwsze uruchomienie v2 zapisuje ID kanału dopiero po odczycie `/users` z tokenu właściciela i porównaniu go z przypiętą zmienną. Nie omijać tego checku ani nie wpisywać ręcznie `config:broadcaster_id`.
+
 ### Kod i CI
 
 - Branch: `feature/kicksubchecker-v2-backend`.
