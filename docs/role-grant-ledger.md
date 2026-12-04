@@ -48,6 +48,10 @@ Allowed operational transitions:
   confirmed Unknown Member).
 - `pending_revoke` remains pending on transient Discord/D1 failures.
 - A revoked grant is historical evidence; a new grant requires a new row.
+- Loss of the bot's local role configuration must not strand confirmed ownership:
+  the reconciler skips new grants but continues processing `pending_revoke` jobs
+  using the guild and role IDs stored in the ledger. Pending grants remain retryable
+  and cannot mutate Discord until a valid local configuration is restored.
 
 ## Required Worker/Bot protocol
 
