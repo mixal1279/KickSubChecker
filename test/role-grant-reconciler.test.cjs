@@ -65,7 +65,7 @@ function harness({ job = null, initialRoles = [], addError = null, memberError =
   };
   const reconcile = createRoleGrantReconciler({
     client, loadConfig: () => ({ guildId: '12345678901234567', roleId: '44556677889900112' }),
-    workerRequest, checkSub: async () => ({ status: 'active' }),
+    workerRequest,
     manageRolesPermission: 'ManageRoles',
   });
   return { reconcile, roles, calls };
