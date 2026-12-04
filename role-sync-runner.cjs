@@ -136,13 +136,13 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           const linked = await workerRequest(`/api/link?discord_id=${encodeURIComponent(String(task.discord_user_id))}`);
           if (String(linked?.kick_user_id || '') !== String(task.kick_user_id)) {
             // Reconcile zmieni generację na revoke, jeżeli relink/unlink jest już trwały.
-            await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
+            await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) }));
             await save('retry', 'Powiązanie Kick nie odpowiada zadaniu grant; wymagany ponowny reconcile.', Date.now() + 30_000);
             continue;
           }
           const sub = await checkSub(String(linked.username || ''), String(task.kick_user_id));
           if (sub?.status !== 'active' && sub?.subscribed !== true) {
-            await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
+            await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) }));
             await save('retry', 'Subskrypcja nie ma wiarygodnego statusu active.', Date.now() + 30_000);
             continue;
           }
@@ -190,17 +190,17 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
             if (verified.roles.cache.has(String(task.role_id))) {
               throw new Error('Nie udało się potwierdzić odebrania nieaktualnej roli.');
             }
-            await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
+            await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) }));
             await save('retry', 'Stan konta zmienił się podczas nadawania; wykonano kompensacyjne revoke.', Date.now() + 30_000);
             continue;
           }
           // Reconcile before committing completion; a concurrent relink/expiry may have changed intent.
-          await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
+          await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) }));
           await save('granted');
           stats.added += wasPresent ? 0 : 1;
         } else {
           // Reconcile after revoke too: the same Kick identity may have been relinked while REST was in flight.
-          await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
+          await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) }));
           await save('revoked');
           stats.removed += wasPresent ? 1 : 0;
         }
