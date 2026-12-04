@@ -122,6 +122,19 @@ test('tworzenie grantu wymaga aktualnego linku i aktywnej subskrypcji po stabiln
   assert.deepEqual(db.wywolania[0].args.slice(1, 6), ['12345', '23456', '34567', '45678', '56789']);
 });
 
+test('wygasłe granty są odbierane tylko przy znanym źródle i braku jakiejkolwiek aktywnej subskrypcji', async () => {
+  const db = utworzFakeD1({ zmiany: 2 });
+  const repo = utworzRepozytoriumD1(db);
+  assert.equal(await repo.zaplanujOdebraniaWygaslychGrantow({ broadcasterId: '12345' }), 2);
+  const sql = db.wywolania[0].sql;
+  assert.match(sql, /status = 'active'/);
+  assert.match(sql, /SELECT 1 FROM subscriptions known/);
+  assert.match(sql, /SELECT 1 FROM subscriptions active/);
+  assert.match(sql, /NOT EXISTS/);
+  assert.match(sql, /active\.expires_at_ms > \?/);
+  assert.doesNotMatch(sql, /legacy_unknown/);
+});
+
 test('claim grantu używa atomowego UPDATE RETURNING i wygasającego lease', async () => {
   const db = utworzFakeD1({ pierwszy: { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'pending_revoke' } });
   const repo = utworzRepozytoriumD1(db);
