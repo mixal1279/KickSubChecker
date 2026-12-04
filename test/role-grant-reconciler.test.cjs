@@ -1,0 +1,130 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createRoleGrantReconciler } = require('../role-grant-reconciler.cjs');
+
+const grantId = '123e4567-e89b-12d3-a456-426614174000';
+const leaseToken = '223e4567-e89b-12d3-a456-426614174000';
+const baseJob = (status) => ({
+  grant_id: grantId, lease_token: leaseToken, guild_id: '12345678901234567',
+  discord_user_id: '22345678901234567', kick_user_id: '33445566778899001',
+  role_id: '44556677889900112', status, attempt_count: 1,
+});
+
+function harness({ job = null, initialRoles = [], addError = null, memberError = null } = {}) {
+  const roles = new Set(initialRoles);
+  const calls = [];
+  let claimed = false;
+  const member = {
+    roles: {
+      cache: { has: (id) => roles.has(id) },
+      add: async (id) => {
+        calls.push(['add', id]);
+        if (addError) {
+          if (addError.applyBeforeThrow) roles.add(id);
+          throw addError.error || new Error('add failed');
+        }
+        roles.add(id);
+      },
+      remove: async (id) => { calls.push(['remove', id]); roles.delete(id); },
+    },
+  };
+  const guild = {
+    roles: { fetch: async (id) => ({ id, managed: false, position: 1, name: 'Subscriber' }) },
+    members: {
+      fetchMe: async () => ({
+        permissions: { has: () => true },
+        roles: { highest: { position: 10, name: 'Bot' } },
+      }),
+      fetch: async () => {
+        if (memberError) throw memberError;
+        return member;
+      },
+    },
+  };
+  const client = { guilds: { fetch: async () => guild } };
+  const workerRequest = async (route, options = {}) => {
+    calls.push(['worker', route, options.method || 'GET']);
+    if (route.startsWith('/api/links?')) {
+      return { links: [{ discord_id: '22345678901234567', username: 'viewer', kick_user_id: '33445566778899001' }], next_cursor: null };
+    }
+    if (route === '/api/role-grants/ensure') return { success: true, created: true };
+    if (route === '/api/role-grants/prepare') return { success: true, scheduled_revocations: 0 };
+    if (route === '/api/role-grants/claim') {
+      if (claimed || !job) return { job: null };
+      claimed = true;
+      return { job };
+    }
+    if (route.endsWith('/complete')) {
+      const body = JSON.parse(options.body);
+      calls.push(['complete', body.action]);
+      return { success: true, grant: { status: body.action === 'granted' ? 'active' : body.action } };
+    }
+    throw new Error(`Unexpected Worker route: ${route}`);
+  };
+  const reconcile = createRoleGrantReconciler({
+    client, loadConfig: () => ({ guildId: '12345678901234567', roleId: '44556677889900112' }),
+    workerRequest, checkSub: async () => ({ status: 'active' }),
+    manageRolesPermission: 'ManageRoles',
+  });
+  return { reconcile, roles, calls };
+}
+
+test('aktywna subskrypcja tworzy intent w Workerze przed pobraniem zadań', async () => {
+  const h = harness();
+  const stats = await h.reconcile(() => {});
+  assert.equal(stats.checked, 1);
+  assert.ok(h.calls.some(([kind, route]) => kind === 'worker' && route === '/api/role-grants/ensure'));
+  assert.ok(h.calls.some(([kind, route]) => kind === 'worker' && route === '/api/role-grants/prepare'));
+});
+
+test('pending_grant nie przejmuje istniejącej ręcznej roli', async () => {
+  const h = harness({ job: baseJob('pending_grant'), initialRoles: ['44556677889900112'] });
+  const stats = await h.reconcile(() => {});
+  assert.equal(h.roles.has('44556677889900112'), true);
+  assert.equal(h.calls.some(([kind]) => kind === 'add' || kind === 'remove'), false);
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'blocked'));
+  assert.equal(stats.added, 0);
+});
+
+test('pending_grant nadaje brakującą rolę i zatwierdza grant po świeżym odczycie', async () => {
+  const h = harness({ job: baseJob('pending_grant') });
+  const stats = await h.reconcile(() => {});
+  assert.equal(h.roles.has('44556677889900112'), true);
+  assert.ok(h.calls.some(([kind]) => kind === 'add'));
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'granted'));
+  assert.equal(stats.added, 1);
+});
+
+test('niejednoznaczny wynik add blokuje grant zamiast przypisywać własność', async () => {
+  const h = harness({
+    job: baseJob('pending_grant'),
+    addError: { applyBeforeThrow: true, error: Object.assign(new Error('timeout'), { status: 504 }) },
+  });
+  const stats = await h.reconcile(() => {});
+  assert.equal(h.roles.has('44556677889900112'), true);
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'blocked'));
+  assert.equal(h.calls.some(([kind, action]) => kind === 'complete' && action === 'granted'), false);
+  assert.equal(stats.added, 0);
+});
+
+test('pending_revoke usuwa wyłącznie rolę wskazaną przez ledger i potwierdza jej brak', async () => {
+  const h = harness({ job: baseJob('pending_revoke'), initialRoles: ['44556677889900112', 'manual-other-role'] });
+  const stats = await h.reconcile(() => {});
+  assert.equal(h.roles.has('44556677889900112'), false);
+  assert.equal(h.roles.has('manual-other-role'), true);
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'revoked'));
+  assert.equal(stats.removed, 1);
+});
+
+test('brak członka Discord przy pending_revoke finalizuje usunięcie bez próby mutacji', async () => {
+  const h = harness({
+    job: baseJob('pending_revoke'),
+    memberError: Object.assign(new Error('Unknown Member'), { code: 10007 }),
+  });
+  const stats = await h.reconcile(() => {});
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'revoked'));
+  assert.equal(h.calls.some(([kind]) => kind === 'remove'), false);
+  assert.equal(stats.removed, 1);
+});
