@@ -377,6 +377,15 @@ test('pełny handler migracji używa KV fixture i rzeczywistej testowej D1', { s
     assert.equal(raportSubskrypcji.links_imported, 2);
     assert.equal(raportSubskrypcji.subscriptions_imported, 2);
 
+    const legacySource = await db.prepare(
+      'SELECT COUNT(*) AS liczba FROM subscriptions WHERE broadcaster_id = ? AND source = ?',
+    ).bind(broadcasterId, 'legacy_unknown').first();
+    assert.equal(Number(legacySource?.liczba || 0), 2, 'Brakujące źródło z KV musi zostać zachowane jako legacy_unknown.');
+    const adminSource = await db.prepare(
+      'SELECT COUNT(*) AS liczba FROM subscriptions WHERE broadcaster_id = ? AND source = ?',
+    ).bind(broadcasterId, 'admin').first();
+    assert.equal(Number(adminSource?.liczba || 0), 0, 'Migrator nie może wymyślać źródła admin.');
+
     const retry = await worker.fetch(requestMigracji(false, preflightId), env);
     assert.equal(retry.status, 200);
     assert.equal((await retry.json()).already_completed, true);
