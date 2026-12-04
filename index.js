@@ -1526,6 +1526,32 @@ async function handleApi(request, env) {
     await zapiszTokenJednorazowy(env, linkToken, 'link-start', { discord_id: discordId, created_at: Date.now() });
     return json({ url: `${url.origin}/authorize?${new URLSearchParams({ link_token: linkToken })}` });
   }
+  if (url.pathname === '/api/link/unlink') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'd1_required' }, 503);
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(request.headers.get('Content-Type') || '')) {
+      return json({ error: 'content_type_must_be_json' }, 415);
+    }
+    let raw;
+    try { raw = await odczytajBodyZLimitem(request, 1024); } catch { return json({ error: 'invalid_request_body' }, 400); }
+    if (raw === null) return json({ error: 'payload_too_large' }, 413);
+    let body;
+    try { body = JSON.parse(raw); } catch { return json({ error: 'invalid_json' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((key) => !['discord_id', 'actor_id'].includes(key))
+      || typeof body.discord_id !== 'string' || !/^\d{17,20}$/.test(body.discord_id)
+      || typeof body.actor_id !== 'string' || !/^\d{17,20}$/.test(body.actor_id)) {
+      return json({ error: 'invalid_unlink_request' }, 400);
+    }
+    if (body.actor_id !== body.discord_id) return json({ error: 'self_unlink_only' }, 403);
+    const removed = await repo.odlaczKonto({
+      broadcasterId: await pobierzBroadcasterId(env),
+      discordUserId: body.discord_id, actorId: body.actor_id,
+    });
+    if (!removed) return json({ error: 'link_not_found' }, 404);
+    return json({ success: true, role_revocation_scheduled: true });
+  }
   if (url.pathname === '/api/link') {
     const discordId = url.searchParams.get('discord_id') || '';
     if (!/^\d{17,20}$/.test(discordId)) return json({ error: 'invalid_discord_id' }, 400);
