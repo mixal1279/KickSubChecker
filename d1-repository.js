@@ -526,8 +526,28 @@ export function utworzRepozytoriumD1(db) {
         || !Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(retryAt) || retryAt < 0) {
         throw new TypeError('Nieprawidłowe dane zakończenia zadania roli.');
       }
-      const errorText = lastError == null ? null : String(lastError).slice(0, 500);
-      const wynik = await db.prepare(`
+      const errorText = lastError == null ? null : String(lastError)
+        .replace(/Bearer\\s+\\S+/gi, 'Bearer [redacted]')
+        .replace(/\\b(access_token|refresh_token|client_secret|bot_api_secret|authorization)\\b\\s*[:=]\\s*[^,\\s]+/gi, '$1=[redacted]')
+        .slice(0, 500);
+      const warunekLease = `
+        id = ? AND operation_generation = ? AND lease_token = ?
+        AND ((desired_state = 'grant' AND ? = 'granted')
+          OR (desired_state = 'revoke' AND ? = 'revoked')
+          OR ? IN ('retry', 'failed'))
+      `;
+      const audyt = db.prepare(`
+        INSERT INTO audit_log
+          (broadcaster_id, actor_type, actor_id, action, target_type, target_id, metadata_json, created_at_ms)
+        SELECT broadcaster_id, 'system', NULL, ?, 'role_grant', CAST(id AS TEXT), ?, ?
+        FROM role_grants
+        WHERE ${warunekLease}
+      `).bind(
+        `role_grant.${status}`,
+        JSON.stringify({ status, operation_generation: gen, next_retry_at_ms: status === 'retry' ? retryAt : 0 }),
+        now, rowId, gen, lease, status, status, status,
+      );
+      const aktualizacja = db.prepare(`
         UPDATE role_grants
         SET status = ?,
             attempt_count = CASE WHEN ? IN ('retry', 'failed') THEN attempt_count + 1 ELSE attempt_count END,
@@ -536,17 +556,15 @@ export function utworzRepozytoriumD1(db) {
             granted_at_ms = CASE WHEN ? = 'granted' THEN ? ELSE granted_at_ms END,
             revoked_at_ms = CASE WHEN ? = 'revoked' THEN ? ELSE revoked_at_ms END,
             lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
-        WHERE id = ? AND operation_generation = ? AND lease_token = ?
-          AND ((desired_state = 'grant' AND ? = 'granted')
-            OR (desired_state = 'revoke' AND ? = 'revoked')
-            OR ? IN ('retry', 'failed'))
+        WHERE ${warunekLease}
       `).bind(
         status, status, status, retryAt, errorText,
         status, now, status, now, now,
         rowId, gen, lease, status, status, status,
-      ).run();
-      sprawdzWynik(wynik, 'Zakończenie zadania roli');
-      return Number(wynik.meta?.changes || 0) === 1;
+      );
+      const wyniki = await db.batch([audyt, aktualizacja]);
+      wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Zapis wyniku zadania roli (operacja ${i + 1})`));
+      return Number(wyniki[1]?.meta?.changes || 0) === 1;
     },
 
     async pobierzPowiazanie({ broadcasterId, discordUserId }) {

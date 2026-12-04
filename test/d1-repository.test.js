@@ -249,7 +249,7 @@ test('claim zadania roli jest fenced przez generację i wygaśnięcie lease', as
   ]);
 });
 
-test('wynik zadania roli wymaga zgodnego lease i generacji oraz zachowuje audytowalne czasy', async () => {
+test('wynik zadania roli zapisuje status i audyt tylko dla zgodnego lease/generacji', async () => {
   const db = utworzFakeD1({ zmiany: 1 });
   const repo = utworzRepozytoriumD1(db);
   const saved = await repo.zakonczZadanieRoli({
@@ -257,15 +257,34 @@ test('wynik zadania roli wymaga zgodnego lease i generacji oraz zachowuje audyto
     status: 'revoked', teraz: 9000,
   });
   assert.equal(saved, true);
-  assert.match(db.wywolania[0].sql, /operation_generation = \?/);
-  assert.match(db.wywolania[0].sql, /lease_token = \?/);
-  assert.match(db.wywolania[0].sql, /desired_state = 'revoke'/);
-  assert.deepEqual(db.wywolania[0].args, [
+  const batch = db.wywolania[0];
+  assert.equal(batch.typ, 'batch');
+  assert.equal(batch.polecenia.length, 2);
+  assert.match(batch.polecenia[0].sql, /INSERT INTO audit_log/);
+  assert.match(batch.polecenia[0].sql, /role_grant/);
+  assert.match(batch.polecenia[0].sql, /operation_generation = \\?/);
+  assert.match(batch.polecenia[0].sql, /lease_token = \\?/);
+  assert.match(batch.polecenia[1].sql, /UPDATE role_grants/);
+  assert.match(batch.polecenia[1].sql, /desired_state = 'revoke'/);
+  assert.deepEqual(batch.polecenia[1].args, [
     'revoked', 'revoked', 'revoked', 0, null,
     'revoked', 9000, 'revoked', 9000, 9000,
     12, 4, 'abcdefghijklmnopqrstuvwx123456', 'revoked', 'revoked', 'revoked',
   ]);
 });
+
+test('spóźniony wynik nie zapisuje audytu ani stanu bez aktywnego lease', async () => {
+  const db = utworzFakeD1({ zmiany: 0 });
+  const repo = utworzRepozytoriumD1(db);
+  const saved = await repo.zakonczZadanieRoli({
+    id: 12, generation: 3, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    status: 'revoked', teraz: 9000,
+  });
+  assert.equal(saved, false);
+  assert.match(db.wywolania[0].polecenia[0].sql, /lease_token = \\?/);
+  assert.match(db.wywolania[0].polecenia[1].sql, /operation_generation = \\?/);
+});
+
 
 test('paginacja powiązań D1 używa stabilnego kursora keyset', async () => {
   const db = utworzFakeD1({ wiersze: [{
