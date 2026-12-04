@@ -557,6 +557,7 @@ test('brakujące i nieznane legacy source pozostaje jawnie legacy_unknown', asyn
       leaseToken: 'abcdefghijklmnopqrstuvwx123456',
     });
     assert.equal(db.wywolania[0].polecenia[0].args[7], 'legacy_unknown');
+    assert.match(db.wywolania[0].polecenia[0].sql, /subscriptions\.source = 'legacy_unknown'[\s\S]*excluded\.source <> 'legacy_unknown'/);
   }
 });
 
