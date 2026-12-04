@@ -88,6 +88,16 @@ test('pending_grant nie przejmuje istniejącej ręcznej roli', async () => {
   assert.equal(stats.added, 0);
 });
 
+test('stary pending_grant nie nadaje roli po zmianie lokalnej konfiguracji', async () => {
+  const job = { ...baseJob('pending_grant'), role_id: '55667788990011223' };
+  const h = harness({ job });
+  const stats = await h.reconcile(() => {});
+  assert.equal(h.roles.has('55667788990011223'), false);
+  assert.equal(h.calls.some(([kind]) => kind === 'add'), false);
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'retry'));
+  assert.equal(stats.errors, 1);
+});
+
 test('pending_grant nadaje brakującą rolę i zatwierdza grant po świeżym odczycie', async () => {
   const h = harness({ job: baseJob('pending_grant') });
   const stats = await h.reconcile(() => {});
