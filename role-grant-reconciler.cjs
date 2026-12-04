@@ -80,14 +80,6 @@ function createRoleGrantReconciler({
       return;
     }
 
-    const botMember = await guild.members.fetchMe();
-    if (!botMember.permissions.has(manageRolesPermission)
-      || role.managed || role.position >= botMember.roles.highest.position) {
-      await retry(job, new Error('Bot cannot manage the configured Discord role.'));
-      stats.errors++;
-      return;
-    }
-
     try {
       member = await guild.members.fetch({ user: job.discord_user_id, force: true });
     } catch (error) {
@@ -104,6 +96,16 @@ function createRoleGrantReconciler({
     }
 
     const hasRole = member.roles.cache.has(job.role_id);
+    const needsMutation = job.status === 'pending_grant' ? !hasRole : hasRole;
+    if (needsMutation) {
+      const botMember = await guild.members.fetchMe();
+      if (!botMember.permissions.has(manageRolesPermission)
+        || role.managed || role.position >= botMember.roles.highest.position) {
+        await retry(job, new Error('Bot cannot manage the configured Discord role.'));
+        stats.errors++;
+        return;
+      }
+    }
     if (job.status === 'pending_grant') {
       // Existing role cannot be adopted: it may have been assigned manually.
       if (hasRole) {
