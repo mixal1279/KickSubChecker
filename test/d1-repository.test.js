@@ -295,16 +295,15 @@ test('brak rekordu po ID nie powoduje fallbacku na nick', async () => {
   assert.doesNotMatch(db.wywolania[0].sql, /\bOR\b/);
 });
 
-test('wyszukiwanie po nicku jest używane tylko bez ID', async () => {
+test('sam nick nie uruchamia zapytania o subskrypcję', async () => {
   const db = utworzFakeD1({ pierwszy: null });
   const repo = utworzRepozytoriumD1(db);
-  await repo.sprawdzSubskrypcje({
+  const status = await repo.sprawdzSubskrypcje({
     broadcasterId: '12345',
     kickUsername: 'Nick-Z-Myslnikiem',
   });
-  assert.deepEqual(db.wywolania[0].args, ['12345', 'Nick-Z-Myslnikiem']);
-  assert.match(db.wywolania[0].sql, /kick_username = \?/);
-  assert.doesNotMatch(db.wywolania[0].sql, /kick_user_id = \?/);
+  assert.deepEqual(status, { status: 'unknown', subscribed: null, expires_at_ms: null });
+  assert.equal(db.wywolania.length, 0);
 });
 
 test('subskrypcja bez Kick ID trafia do osobnego klucza niezweryfikowanego', async () => {
