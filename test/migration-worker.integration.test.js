@@ -741,7 +741,7 @@ test('odczyt D1 ponawia inicjalizację kanału, gdy KV ma już broadcaster ID', 
     async batch() { return []; },
   };
   const response = await worker.fetch(new Request(
-    'https://worker.test/api/check?username=testuser',
+    'https://worker.test/api/check?user_id=987654321&username=testuser',
     { headers: { Authorization: `Bearer ${sekret}` } },
   ), env);
   assert.equal(response.status, 200);
