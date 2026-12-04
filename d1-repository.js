@@ -536,8 +536,8 @@ export function utworzRepozytoriumD1(db) {
         throw new TypeError('Nieprawidłowe dane zakończenia zadania roli.');
       }
       const errorText = lastError == null ? null : String(lastError)
-        .replace(/Bearer\\s+\\S+/gi, 'Bearer [redacted]')
-        .replace(/\\b(access_token|refresh_token|client_secret|bot_api_secret|authorization)\\b\\s*[:=]\\s*[^,\\s]+/gi, '$1=[redacted]')
+        .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+        .replace(/\b(access_token|refresh_token|client_secret|bot_api_secret|authorization)\b\s*[:=]\s*[^,\s]+/gi, '$1=[redacted]')
         .slice(0, 500);
       const warunekLease = `
         id = ? AND operation_generation = ? AND lease_token = ?
