@@ -28,6 +28,198 @@ async function withDependency(dependency, action) {
   }
 }
 
+function backoffMs(attemptCount, retryAfterMs = 0) {
+  const exponent = Math.min(10, Math.max(0, Number(attemptCount) || 0));
+  const base = Math.min(6 * 60 * 60_000, 15_000 * (2 ** exponent));
+  const jitter = 0.75 + Math.random() * 0.5;
+  return Math.max(retryAfterMs, Math.round(base * jitter));
+}
+
+function retryAfterFromDiscord(error) {
+  const direct = Number(error?.retryAfter);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const seconds = Number(error?.rawError?.retry_after ?? error?.data?.retry_after);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1000) : 0;
+}
+
+function isPermanentRoleError(error) {
+  const status = Number(error?.status ?? error?.statusCode ?? error?.httpStatus);
+  const code = Number(error?.code ?? error?.rawError?.code);
+  return status === 401 || status === 403 || code === 50001 || code === 50013
+    || isUnknownGuildError(error) || isUnknownRoleError(error);
+}
+
+async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRolesPermission, logFn }) {
+  const jsonPost = (body) => ({
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
+  } catch (error) {
+    // Older KV installations have no durable D1 role queue; retain legacy sync there.
+    if (Number(error?.status) === 404) return null;
+    throw error;
+  }
+
+  const stats = { checked: 0, added: 0, removed: 0, errors: 0 };
+  let afterId = 0;
+  let pages = 0;
+  while (true) {
+    const response = await workerRequest(`/api/role-grants?limit=50&after_id=${afterId}`);
+    if (!response || !Array.isArray(response.tasks)) throw new Error('Worker zwrócił nieprawidłową kolejkę trwałych ról.');
+    for (const task of response.tasks) {
+      const id = Number(task.id);
+      const generation = Number(task.operation_generation);
+      const attemptCount = Number(task.attempt_count) || 0;
+      const desiredState = task.desired_state;
+      if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(generation) || generation <= 0
+        || !['grant', 'revoke'].includes(desiredState)
+        || !/^\\d{1,32}$/.test(String(task.guild_id))
+        || !/^\\d{17,20}$/.test(String(task.discord_user_id))
+        || !/^\\d{1,32}$/.test(String(task.kick_user_id))
+        || !/^\\d{1,32}$/.test(String(task.role_id))) {
+        stats.errors++;
+        logFn('Pominięto zadanie trwałej roli z nieprawidłowymi identyfikatorami.');
+        continue;
+      }
+      stats.checked++;
+      let claim;
+      try {
+        claim = await workerRequest('/api/role-grants/claim', jsonPost({ id, operation_generation: generation }));
+      } catch (error) {
+        if (Number(error?.status) === 409) continue;
+        throw error;
+      }
+      if (!claim?.claimed || typeof claim.lease_token !== 'string') continue;
+      const leaseToken = claim.lease_token;
+      const save = async (status, lastError = null, nextRetryAtMs = 0) => {
+        await workerRequest('/api/role-grants/result', jsonPost({
+          id, operation_generation: generation, lease_token: leaseToken,
+          status, last_error: lastError ? String(lastError).slice(0, 500) : null,
+          next_retry_at_ms: nextRetryAtMs,
+        }));
+      };
+
+      try {
+        const guild = await client.guilds.fetch(String(task.guild_id));
+        const role = await guild.roles.fetch(String(task.role_id));
+        if (!role) throw Object.assign(new Error('Unknown Role'), { code: 10011 });
+        const botMember = await guild.members.fetchMe();
+        if (!botMember.permissions.has(manageRolesPermission)) {
+          throw Object.assign(new Error('Bot nie ma uprawnienia Manage Roles.'), { status: 403 });
+        }
+        if (role.managed || role.position >= botMember.roles.highest.position) {
+          throw Object.assign(new Error('Rola jest zarządzana lub znajduje się ponad rolą bota.'), { status: 403 });
+        }
+
+        let member;
+        try {
+          member = await guild.members.fetch({ user: String(task.discord_user_id), force: true });
+        } catch (error) {
+          if (isUnknownGuildMemberError(error)) {
+            if (desiredState === 'revoke') {
+              await save('revoked');
+              stats.removed++;
+            } else {
+              await save('retry', 'Użytkownik nie należy obecnie do serwera Discord.', Date.now() + 60 * 60_000);
+            }
+            continue;
+          }
+          throw error;
+        }
+
+        if (desiredState === 'grant') {
+          const linked = await workerRequest(`/api/link?discord_id=${encodeURIComponent(String(task.discord_user_id))}`);
+          if (String(linked?.kick_user_id || '') !== String(task.kick_user_id)) {
+            // Reconcile zmieni generację na revoke, jeżeli relink/unlink jest już trwały.
+            await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
+            await save('retry', 'Powiązanie Kick nie odpowiada zadaniu grant; wymagany ponowny reconcile.', Date.now() + 30_000).catch(() => {});
+            continue;
+          }
+          const sub = await checkSub(String(linked.username || ''), String(task.kick_user_id));
+          if (sub?.status !== 'active' && sub?.subscribed !== true) {
+            await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
+            await save('retry', 'Subskrypcja nie ma wiarygodnego statusu active.', Date.now() + 30_000).catch(() => {});
+            continue;
+          }
+        }
+
+        const desiredHasRole = desiredState === 'grant';
+        let hasRole = member.roles.cache.has(String(task.role_id));
+        if (hasRole !== desiredHasRole) {
+          try {
+            if (desiredHasRole) await member.roles.add(role, 'Aktywna subskrypcja Kick — trwały rejestr');
+            else await member.roles.remove(role, 'Odebranie roli — trwały rejestr KickSubChecker');
+          } catch (mutationError) {
+            // Wynik REST może być niejednoznaczny. Zawsze odczytaj świeży stan przed retry.
+            try {
+              member = await guild.members.fetch({ user: String(task.discord_user_id), force: true });
+              hasRole = member.roles.cache.has(String(task.role_id));
+            } catch (verifyError) {
+              if (isUnknownGuildMemberError(verifyError) && desiredState === 'revoke') {
+                await save('revoked');
+                stats.removed++;
+                continue;
+              }
+              throw mutationError;
+            }
+            if (hasRole !== desiredHasRole) throw mutationError;
+          }
+        }
+
+        // Re-read after every attempted mutation; cache state is not accepted as proof.
+        member = await guild.members.fetch({ user: String(task.discord_user_id), force: true });
+        hasRole = member.roles.cache.has(String(task.role_id));
+        if (hasRole !== desiredHasRole) {
+          throw new Error('Świeży odczyt Discord REST nie potwierdził oczekiwanego stanu roli.');
+        }
+
+        if (desiredState === 'grant') {
+          const linked = await workerRequest(`/api/link?discord_id=${encodeURIComponent(String(task.discord_user_id))}`);
+          const stillLinked = String(linked?.kick_user_id || '') === String(task.kick_user_id);
+          const sub = stillLinked ? await checkSub(String(linked.username || ''), String(task.kick_user_id)) : null;
+          if (!stillLinked || (sub?.status !== 'active' && sub?.subscribed !== true)) {
+            // Nie zostawiamy roli po wykryciu zmiany tożsamości/statusu po mutacji.
+            await member.roles.remove(role, 'Reconcile: konto/subskrypcja zmieniły się podczas nadawania');
+            const verified = await guild.members.fetch({ user: String(task.discord_user_id), force: true });
+            if (verified.roles.cache.has(String(task.role_id))) {
+              throw new Error('Nie udało się potwierdzić odebrania nieaktualnej roli.');
+            }
+            await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
+            await save('retry', 'Stan konta zmienił się podczas nadawania; wykonano kompensacyjne revoke.', Date.now() + 30_000).catch(() => {});
+            continue;
+          }
+          await save('granted');
+          stats.added += hasRole ? 0 : 1;
+        } else {
+          await save('revoked');
+          stats.removed += hasRole ? 0 : 1;
+        }
+      } catch (error) {
+        stats.errors++;
+        if (isPermanentRoleError(error)) {
+          await save('failed', error.message).catch(() => {});
+          logFn(`Trwały błąd zadania roli #${id}: ${error.message}`);
+        } else {
+          const retryDelay = backoffMs(attemptCount, retryAfterFromDiscord(error));
+          await save('retry', error.message, Date.now() + retryDelay).catch(() => {});
+          logFn(`Ponowienie zadania roli #${id} za ${Math.ceil(retryDelay / 1000)} s: ${error.message}`);
+        }
+      }
+    }
+    if (!response.next_cursor) break;
+    const next = Number(response.next_cursor);
+    if (!Number.isSafeInteger(next) || next <= afterId) throw new Error('Worker zwrócił nieprawidłowy kursor kolejki ról.');
+    afterId = next;
+    pages++;
+    if (pages >= 20) break;
+  }
+  logFn(`Trwała synchronizacja ról: sprawdzono ${stats.checked}, nadano ${stats.added}, zdjęto ${stats.removed}, błędów ${stats.errors}.`);
+  return stats;
+}
+
 function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, manageRolesPermission }) {
   if (!client || typeof loadConfig !== 'function' || typeof workerRequest !== 'function' ||
       typeof checkSub !== 'function' || manageRolesPermission == null) {
@@ -44,6 +236,11 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
     let workerUnavailable = false;
 
     try {
+      const durableStats = await runDurableRoleQueue({
+        client, workerRequest, checkSub, manageRolesPermission, logFn,
+      });
+      if (durableStats) return durableStats;
+
       const config = loadConfig();
       if (!config.guildId || !config.roleId) {
         logFn('Synchronizacja pominięta: skonfiguruj rolę komendą /config-rola.');
