@@ -1431,9 +1431,17 @@ async function handleApi(request, env) {
     const repo = repozytorium(env);
     if (!repo) return json({ error: 'd1_required' }, 503);
     const broadcasterId = await pobierzBroadcasterId(env);
-    await repo.zaplanujOdebraniaWygaslychGrantow({ broadcasterId });
     const job = await repo.przejmijGrantRoli({ broadcasterId, leaseMs: 60_000 });
     return json({ job: job || null });
+  }
+  if (url.pathname === '/api/role-grants/prepare') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    if (request.body !== null) return json({ error: 'unexpected_request_body' }, 400);
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'd1_required' }, 503);
+    const broadcasterId = await pobierzBroadcasterId(env);
+    const revoked = await repo.zaplanujOdebraniaWygaslychGrantow({ broadcasterId });
+    return json({ success: true, scheduled_revocations: revoked });
   }
   const grantComplete = url.pathname.match(/^\/api\/role-grants\/([0-9a-f-]{36})\/complete$/i);
   if (grantComplete) {
