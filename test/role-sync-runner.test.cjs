@@ -9,6 +9,7 @@ function makeHarness({
   statuses = [{ status: 'active' }, { status: 'active' }],
   initialRoles = [],
   workerFailure = null,
+  mutationFailure = null,
   linksFailure = null,
   memberFailure = null,
   currentLink = null,
@@ -20,8 +21,8 @@ function makeHarness({
   const member = {
     roles: {
       cache: { has: (id) => roleSet.has(id) },
-      add: async () => { calls.adds++; roleSet.add(role.id); },
-      remove: async () => { calls.removes++; roleSet.delete(role.id); },
+      add: async () => { if (mutationFailure) throw mutationFailure; calls.adds++; roleSet.add(role.id); },
+      remove: async () => { if (mutationFailure) throw mutationFailure; calls.removes++; roleSet.delete(role.id); },
     },
   };
   const guild = {
@@ -109,6 +110,18 @@ test('orkiestracja nadaje rolę po aktywnym statusie i ponownym potwierdzeniu ko
   assert.equal(h.roleSet.has('subscriber-role'), true);
   assert.equal(h.calls.checks, 2);
   assert.ok(h.calls.worker.some((route) => route === '/api/link?discord_id=12345678901234567'));
+});
+
+test('błąd 403 mutacji roli jest raportowany jako Discord, nie Worker', async () => {
+  const h = makeHarness({
+    mutationFailure: Object.assign(new Error('Missing Permissions'), { status: 403 }),
+  });
+  const messages = [];
+  const stats = await h.run((message) => messages.push(message));
+  assert.equal(stats.errors, 1);
+  assert.equal(stats.added, 0);
+  assert.ok(messages.some((message) => message.includes('Discord API jest niedostępne')));
+  assert.equal(messages.some((message) => message.includes('Cloudflare Worker jest niedostępny')), false);
 });
 
 test('orkiestracja nie odbiera roli przy nieznanym statusie', async () => {
