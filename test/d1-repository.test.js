@@ -93,7 +93,8 @@ test('odłączanie zapisuje trwały revoke przed usunięciem powiązania w jedny
   const db = utworzFakeD1();
   const repo = utworzRepozytoriumD1(db);
 
-  await repo.odlaczKonto({ broadcasterId: '12345', discordUserId: '23456' });
+  const unlinked = await repo.odlaczKonto({ broadcasterId: '12345', discordUserId: '23456', expectedKickUserId: '34567' });
+  assert.equal(unlinked, true);
 
   const batch = db.wywolania.find((x) => x.typ === 'batch');
   assert.ok(batch);
@@ -101,8 +102,24 @@ test('odłączanie zapisuje trwały revoke przed usunięciem powiązania w jedny
   assert.match(batch.polecenia[0].sql, /INSERT INTO role_grants/);
   assert.match(batch.polecenia[0].sql, /pending_revoke/);
   assert.match(batch.polecenia[0].sql, /JOIN guild_configs/);
-  assert.match(batch.polecenia[1].sql, /DELETE FROM account_links/);
-  assert.match(batch.polecenia[2].sql, /INSERT INTO audit_log/);
+  assert.match(batch.polecenia[0].sql, /al.kick_user_id = \\?/);
+  assert.match(batch.polecenia[1].sql, /INSERT INTO audit_log/);
+  assert.match(batch.polecenia[1].sql, /FROM account_links/);
+  assert.match(batch.polecenia[2].sql, /DELETE FROM account_links/);
+  assert.match(batch.polecenia[2].sql, /kick_user_id = \\?/);
+});
+
+test('unlink z przestarzałym Kick ID nie usuwa nowego powiązania po relinku', async () => {
+  const db = utworzFakeD1({ zmiany: 0 });
+  const repo = utworzRepozytoriumD1(db);
+  const unlinked = await repo.odlaczKonto({
+    broadcasterId: '12345', discordUserId: '23456', expectedKickUserId: 'stare-kick-id',
+  });
+  assert.equal(unlinked, false);
+  const batch = db.wywolania[0];
+  assert.match(batch.polecenia[0].sql, /al.kick_user_id = \\?/);
+  assert.match(batch.polecenia[1].sql, /kick_user_id = \\?/);
+  assert.match(batch.polecenia[2].sql, /kick_user_id = \\?/);
 });
 
 test('odrzuca niepoprawne ID i nick przed wykonaniem SQL', async () => {

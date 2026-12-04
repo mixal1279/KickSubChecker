@@ -1513,7 +1513,10 @@ async function handleApi(request, env) {
     const broadcasterId = await pobierzBroadcasterId(env);
     const linked = await repo.pobierzPowiazanie({ broadcasterId, discordUserId: body.discord_id });
     if (!linked) return json({ error: 'account_not_linked' }, 404);
-    await repo.odlaczKonto({ broadcasterId, discordUserId: body.discord_id });
+    const unlinked = await repo.odlaczKonto({
+      broadcasterId, discordUserId: body.discord_id, expectedKickUserId: linked.kick_user_id,
+    });
+    if (!unlinked) return json({ error: 'link_changed_retry' }, 409);
     return json({ unlinked: true, revoke_queued: true });
   }
   if (url.pathname === '/api/check') {

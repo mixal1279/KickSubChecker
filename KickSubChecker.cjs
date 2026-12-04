@@ -191,11 +191,23 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
         await interaction.editReply({ content: 'Anulowano. Konto pozostaje połączone.', components: [] });
         return;
       }
-      const result = await workerRequest('/api/link/unlink', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ discord_id: interaction.user.id }),
-      });
+      let result;
+      try {
+        result = await workerRequest('/api/link/unlink', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ discord_id: interaction.user.id }),
+        });
+      } catch (error) {
+        if (Number(error?.status) === 409) {
+          await interaction.editReply({
+            content: 'Powiązanie Kick zmieniło się w trakcie odłączania. Nie usunąłem nowszego połączenia. Uruchom ponownie /odlacz-konto, jeśli nadal chcesz je odłączyć.',
+            components: [],
+          });
+          return;
+        }
+        throw error;
+      }
       await interaction.editReply({
         content: result.unlinked
           ? 'Konto Kick zostało odłączone. Odebranie roli zapisano w trwałej kolejce i zostanie potwierdzone przez Discord REST.'

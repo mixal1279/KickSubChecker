@@ -275,10 +275,12 @@ export function utworzRepozytoriumD1(db) {
       return Number(wynik.meta?.changes || 0);
     },
 
-    async odlaczKonto({ broadcasterId, discordUserId, actorId }) {
+    async odlaczKonto({ broadcasterId, discordUserId, expectedKickUserId }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const discord = wymagajId(discordUserId, 'ID użytkownika Discord');
+      const kick = wymagajId(expectedKickUserId, 'Oczekiwany Kick User ID');
       const teraz = Date.now();
+      const metadata = JSON.stringify({ kick_user_id: kick });
       const wynik = await db.batch([
         db.prepare(`
           INSERT INTO role_grants
@@ -289,21 +291,28 @@ export function utworzRepozytoriumD1(db) {
                  gc.subscriber_role_id, 'pending_revoke', 'revoke', 1, 0, 0, ?, ?
           FROM account_links al
           JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
-          WHERE al.broadcaster_id = ? AND al.discord_user_id = ?
+          WHERE al.broadcaster_id = ? AND al.discord_user_id = ? AND al.kick_user_id = ?
           ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
           DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
             operation_generation = role_grants.operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
             lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
-        `).bind(teraz, teraz, kanal, discord),
-        db.prepare('DELETE FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?').bind(kanal, discord),
-        przygotujAudyt(db, {
-          broadcasterId: kanal, actorType: actorId ? 'admin' : 'discord_user',
-          actorId: actorId || discord, action: 'account.unlinked',
-          targetType: 'discord_user', targetId: discord,
-        }),
+        `).bind(teraz, teraz, kanal, discord, kick),
+        db.prepare(`
+          INSERT INTO audit_log
+            (broadcaster_id, actor_type, actor_id, action, target_type, target_id, metadata_json, created_at_ms)
+          SELECT broadcaster_id, 'discord_user', discord_user_id, 'account.unlinked',
+                 'discord_user', discord_user_id, ?, ?
+          FROM account_links
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND kick_user_id = ?
+        `).bind(metadata, teraz, kanal, discord, kick),
+        db.prepare(`
+          DELETE FROM account_links
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND kick_user_id = ?
+        `).bind(kanal, discord, kick),
       ]);
       wynik.forEach((element, i) => sprawdzWynik(element, `Odłączanie kont (operacja ${i + 1})`));
+      return Number(wynik[2]?.meta?.changes || 0) === 1;
     },
 
     async uzgodnijRoleSubskrybentow({ broadcasterId, teraz = Date.now() }) {

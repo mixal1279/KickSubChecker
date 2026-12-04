@@ -348,8 +348,10 @@ test('unlink endpoint creates durable revoke before confirming success', async (
   assert.equal(batch.statements.length, 3);
   assert.match(batch.statements[0].sql, /INSERT INTO role_grants/);
   assert.match(batch.statements[0].sql, /pending_revoke/);
-  assert.match(batch.statements[1].sql, /DELETE FROM account_links/);
-  assert.match(batch.statements[2].sql, /INSERT INTO audit_log/);
+  assert.match(batch.statements[1].sql, /INSERT INTO audit_log/);
+  assert.match(batch.statements[1].sql, /kick_user_id = \\?/);
+  assert.match(batch.statements[2].sql, /DELETE FROM account_links/);
+  assert.match(batch.statements[2].sql, /kick_user_id = \\?/);
 });
 
 test('unlink endpoint refuses malformed and unauthorized targets', async () => {
