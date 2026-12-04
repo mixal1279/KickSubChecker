@@ -8,7 +8,7 @@
 
 Poniższe odczyty wykonano bez ujawniania sekretów:
 
-- Produkcyjny Worker `kick-auth` obsługuje `api.kicksubchecker.pl`. Aktualny kod produkcyjny ma około 387 linii i nadal używa KV; nie ma bindingów D1 ani Durable Object, nie ma `KICK_BROADCASTER_ID` jako zmiennej Workera i nie ma harmonogramu Cron.
+- Produkcyjny Worker `kick-auth` obsługuje `api.kicksubchecker.pl`. Aktualny kod produkcyjny ma około 387 linii i nadal używa KV; nie ma bindingów D1 ani Durable Object, nie ma `KICK_BROADCASTER_ID` jako zmiennej Workera i nie ma harmonogramu Cron. Produkcyjny `/register-events` nadal autoryzuje się `BOT_API_SECRET` i wysyła POST bez jawnego `broadcaster_user_id`; branch v2 przenosi tę operację pod osobny `ADMIN_API_SECRET`, wiąże ją z przypiętym ID kanału i waliduje pełną odpowiedź Kick.
 - Produkcyjne bindingi Workera: `SUBS_KV`, `BOT_API_SECRET`, `KICK_CLIENT_ID`, `KICK_CLIENT_SECRET`, `REDIRECT_URI`. `redact_query_string=true` jest aktywne.
 - Bot Fight Mode w strefie `kicksubchecker.pl` jest wyłączony; lista reguł User-Agent i własnych reguł firewall jest pusta. Nie znaleziono aktywnego własnego rulesetu fazy `http_request_firewall_custom`.
 - Produkcyjny KV zawiera 69 kanonicznych rekordów subskrypcji i 58 indeksów pomocniczych po Kick User ID (łącznie 127 kluczy `sub:`), 1 rekord kanonicznego powiązania Discord, 1 zgodny indeks Kick po nicku oraz rekordy stanu OAuth. Wartości tokenów nie były odczytywane.
