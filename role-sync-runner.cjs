@@ -136,6 +136,14 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
           const action = decideRoleAction(status, hasRole);
 
           if (action === 'add' || action === 'remove') {
+            // Fail closed until the durable role-grant ledger/reconciler is wired end-to-end.
+            // This legacy path cannot prove that a role was granted by this bot, so it
+            // must neither create untracked grants nor remove potentially manual roles.
+            logFn(`Pominięto zmianę roli dla ${username}: trwały ledger ról nie jest jeszcze podłączony; ręczne i nieśledzone role pozostają nietknięte.`);
+            continue;
+          }
+
+          if (action === 'add' || action === 'remove') {
             const latestStatus = resolveSubscriptionStatus(await withDependency('worker', () => checkSub(username, kickUserId || null)));
             if (!isStatusStillCurrent(action, latestStatus)) {
               logFn(`Pominięto zmianę roli dla ${username}: status subskrypcji zmienił się lub jest nieznany.`);
