@@ -175,6 +175,65 @@ test('legacy_unknown i nieznane źródło nigdy nie potwierdzają statusu subskr
   }
 });
 
+test('uzgadnianie tworzy intencję revoke dla braku aktywnej subskrypcji i nie ufa legacy_unknown', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+  await repo.uzgodnijRoleSubskrybentow({ broadcasterId: '12345', teraz: 2_000_000 });
+  const sql = db.wywolania[0].sql;
+  assert.match(sql, /INSERT INTO role_grants/);
+  assert.match(sql, /THEN 'pending_grant' ELSE 'pending_revoke'/);
+  assert.match(sql, /THEN 'grant' ELSE 'revoke'/);
+  assert.match(sql, /expires_at_ms > \\?/);
+  assert.match(sql, /source IN/);
+  assert.match(sql, /WHERE role_grants.desired_state IS NOT excluded.desired_state/);
+  assert.deepEqual(db.wywolania[0].args, [2_000_000, 2_000_000, 2_000_000, 2_000_000, '12345']);
+});
+
+test('pobieranie kolejki ról filtruje due work, wygasłe lease i używa keyset', async () => {
+  const db = utworzFakeD1({ wiersze: [{ id: 8, desired_state: 'revoke' }] });
+  const repo = utworzRepozytoriumD1(db);
+  const rows = await repo.pobierzOczekujaceRole({ broadcasterId: '12345', limit: 20, afterId: 7, teraz: 1000 });
+  assert.equal(rows.length, 1);
+  assert.match(db.wywolania[0].sql, /next_retry_at_ms <= \\?/);
+  assert.match(db.wywolania[0].sql, /lease_expires_at_ms <= \\?/);
+  assert.match(db.wywolania[0].sql, /id > \\?/);
+  assert.doesNotMatch(db.wywolania[0].sql, /OFFSET/i);
+  assert.deepEqual(db.wywolania[0].args, ['12345', 1000, 1000, 7, 20]);
+});
+
+test('claim zadania roli jest fenced przez generację i wygaśnięcie lease', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+  const claimed = await repo.przejmijZadanieRoli({
+    id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    leaseMs: 60_000, teraz: 5000,
+  });
+  assert.equal(claimed, true);
+  assert.match(db.wywolania[0].sql, /operation_generation = \\?/);
+  assert.match(db.wywolania[0].sql, /lease_token IS NULL OR lease_expires_at_ms <= \\?/);
+  assert.deepEqual(db.wywolania[0].args, [
+    'abcdefghijklmnopqrstuvwx123456', 65000, 5000, 12, 4, 5000, 5000,
+  ]);
+});
+
+test('wynik zadania roli wymaga zgodnego lease i generacji oraz zachowuje audytowalne czasy', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+  const saved = await repo.zakonczZadanieRoli({
+    id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    status: 'revoked', teraz: 9000,
+  });
+  assert.equal(saved, true);
+  assert.match(db.wywolania[0].sql, /operation_generation = \\?/);
+  assert.match(db.wywolania[0].sql, /lease_token = \\?/);
+  assert.match(db.wywolania[0].sql, /desired_state = 'revoke'/);
+  assert.deepEqual(db.wywolania[0].args, [
+    'revoked', 'revoked', 'revoked', 0, null,
+    'revoked', 9000, 'revoked', 9000, 9000,
+    12, 4, 'abcdefghijklmnopqrstuvwx123456', 'revoked', 'revoked', 'revoked',
+  ]);
+});
+
 test('paginacja powiązań D1 używa stabilnego kursora keyset', async () => {
   const db = utworzFakeD1({ wiersze: [{
     discord_user_id: '34567', kick_user_id: '45678', kick_username: 'Nick',

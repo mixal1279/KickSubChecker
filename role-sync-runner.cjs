@@ -76,10 +76,10 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
       const desiredState = task.desired_state;
       if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(generation) || generation <= 0
         || !['grant', 'revoke'].includes(desiredState)
-        || !/^\d{1,32}$/.test(String(task.guild_id))
-        || !/^\d{17,20}$/.test(String(task.discord_user_id))
-        || !/^\d{1,32}$/.test(String(task.kick_user_id))
-        || !/^\d{1,32}$/.test(String(task.role_id))) {
+        || !/^\\d{1,32}$/.test(String(task.guild_id))
+        || !/^\\d{17,20}$/.test(String(task.discord_user_id))
+        || !/^\\d{1,32}$/.test(String(task.kick_user_id))
+        || !/^\\d{1,32}$/.test(String(task.role_id))) {
         stats.errors++;
         logFn('Pominięto zadanie trwałej roli z nieprawidłowymi identyfikatorami.');
         continue;
