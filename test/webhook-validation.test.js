@@ -89,7 +89,7 @@ test('akceptuje stare i nowe ID webhooków dla tego samego eventu w okresie rota
     assert.equal(walidujIdSubskrypcjiWebhooka(identyfikatory[typ][1], typ, identyfikatory), true);
     assert.equal(walidujIdSubskrypcjiWebhooka('01JABCDEF0123456789ABCDE22', typ, identyfikatory), false);
   }
-  assert.equal(walidujIdSubskrypcjiWebhooka(identyfikatory[0]?.[0], OBSLUGIWANE_EVENTY_KICK[1], identyfikatory), false);
+  assert.equal(walidujIdSubskrypcjiWebhooka(identyfikatory[OBSLUGIWANE_EVENTY_KICK[0]][0], OBSLUGIWANE_EVENTY_KICK[1], identyfikatory), false);
 });
 
 test('wiąże event z ID subskrypcji zarejestrowanym dla tego typu', () => {
