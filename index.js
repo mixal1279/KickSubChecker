@@ -1444,7 +1444,7 @@ async function handleApi(request, env) {
     const repo = repozytorium(env);
     if (!repo) return json({ error: 'd1_required' }, 503);
     const broadcasterId = await pobierzBroadcasterId(env);
-    const job = await repo.przejmijGrantRoli({ broadcasterId, leaseMs: 60_000 });
+    const job = await repo.przejmijGrantRoli({ broadcasterId, leaseMs: 240_000 });
     return json({ job: job || null });
   }
   if (url.pathname === '/api/role-grants/prepare') {
