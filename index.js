@@ -1335,7 +1335,7 @@ async function handleApi(request, env) {
   if (['/api/check', '/api/link', '/api/links', '/api/role-grants'].includes(url.pathname) && request.method !== 'GET') {
     return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   }
-  if (['/api/role-grants/claim', '/api/role-grants/result'].includes(url.pathname) && request.method !== 'POST') {
+  if (['/api/role-grants/claim', '/api/role-grants/result', '/api/role-grants/reconcile'].includes(url.pathname) && request.method !== 'POST') {
     return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
     return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
@@ -1357,6 +1357,16 @@ async function handleApi(request, env) {
       broadcasterId: await pobierzBroadcasterId(env), limit, afterId,
     });
     return json({ tasks, next_cursor: tasks.length === limit ? String(tasks[tasks.length - 1].id) : null });
+  }
+  if (url.pathname === '/api/role-grants/reconcile') {
+    if (zapisyZamrozone(env)) return json({ error: 'migration_write_freeze' }, 503, { 'Retry-After': '120' });
+    if (request.body !== null) return json({ error: 'unexpected_request_body' }, 400);
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'role_grants_unavailable' }, 404);
+    const changed = await repo.uzgodnijRoleSubskrybentow({
+      broadcasterId: await pobierzBroadcasterId(env),
+    });
+    return json({ reconciled: true, changed });
   }
   if (url.pathname === '/api/role-grants/claim') {
     if (zapisyZamrozone(env)) return json({ error: 'migration_write_freeze' }, 503, { 'Retry-After': '120' });
