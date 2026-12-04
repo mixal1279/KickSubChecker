@@ -1373,6 +1373,100 @@ async function handleApi(request, env) {
     const subscribed = expiry > Date.now();
     return json({ username: record.username || username || null, known: true, status: subscribed ? 'active' : 'inactive', subscribed, expires_at: record.expires_at });
   }
+  if (url.pathname === '/api/role-config') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'd1_required' }, 503);
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(request.headers.get('Content-Type') || '')) {
+      return json({ error: 'content_type_must_be_json' }, 415);
+    }
+    let raw;
+    try { raw = await odczytajBodyZLimitem(request, 1024); } catch { return json({ error: 'invalid_request_body' }, 400); }
+    if (raw === null) return json({ error: 'payload_too_large' }, 413);
+    let body;
+    try { body = JSON.parse(raw); } catch { return json({ error: 'invalid_json' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((key) => !['guild_id', 'role_id', 'actor_id'].includes(key))
+      || !/^\d{17,20}$/.test(String(body.guild_id || ''))
+      || !/^\d{17,20}$/.test(String(body.role_id || ''))
+      || !/^\d{17,20}$/.test(String(body.actor_id || ''))) {
+      return json({ error: 'invalid_role_config' }, 400);
+    }
+    await repo.ustawRole({
+      broadcasterId: await pobierzBroadcasterId(env),
+      guildId: body.guild_id, roleId: body.role_id, actorId: body.actor_id,
+    });
+    return json({ success: true });
+  }
+  if (url.pathname === '/api/role-grants/ensure') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'd1_required' }, 503);
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(request.headers.get('Content-Type') || '')) {
+      return json({ error: 'content_type_must_be_json' }, 415);
+    }
+    let raw;
+    try { raw = await odczytajBodyZLimitem(request, 1024); } catch { return json({ error: 'invalid_request_body' }, 400); }
+    if (raw === null) return json({ error: 'payload_too_large' }, 413);
+    let body;
+    try { body = JSON.parse(raw); } catch { return json({ error: 'invalid_json' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((key) => !['discord_id', 'kick_user_id'].includes(key))
+      || !/^\d{17,20}$/.test(String(body.discord_id || ''))
+      || !/^\d{1,32}$/.test(String(body.kick_user_id || ''))) {
+      return json({ error: 'invalid_role_grant_request' }, 400);
+    }
+    const broadcasterId = await pobierzBroadcasterId(env);
+    const config = await repo.pobierzKonfiguracjeRoli({ broadcasterId });
+    if (!config) return json({ error: 'role_config_missing_or_ambiguous' }, 409);
+    const grant = await repo.utworzGrantRoli({
+      broadcasterId, guildId: config.guild_id, discordUserId: body.discord_id,
+      kickUserId: body.kick_user_id, roleId: config.subscriber_role_id,
+    });
+    return json({ success: true, created: Boolean(grant), grant: grant || null });
+  }
+  if (url.pathname === '/api/role-grants/claim') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    if (request.body !== null) return json({ error: 'unexpected_request_body' }, 400);
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'd1_required' }, 503);
+    const broadcasterId = await pobierzBroadcasterId(env);
+    await repo.zaplanujOdebraniaWygaslychGrantow({ broadcasterId });
+    const job = await repo.przejmijGrantRoli({ broadcasterId, leaseMs: 60_000 });
+    return json({ job: job || null });
+  }
+  const grantComplete = url.pathname.match(/^\/api\/role-grants\/([0-9a-f-]{36})\/complete$/i);
+  if (grantComplete) {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'd1_required' }, 503);
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(request.headers.get('Content-Type') || '')) {
+      return json({ error: 'content_type_must_be_json' }, 415);
+    }
+    let raw;
+    try { raw = await odczytajBodyZLimitem(request, 2048); } catch { return json({ error: 'invalid_request_body' }, 400); }
+    if (raw === null) return json({ error: 'payload_too_large' }, 413);
+    let body;
+    try { body = JSON.parse(raw); } catch { return json({ error: 'invalid_json' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((key) => !['lease_token', 'action', 'reason', 'retry_after_ms'].includes(key))
+      || !/^[0-9a-f-]{36}$/i.test(String(body.lease_token || ''))
+      || !['granted', 'revoked', 'blocked', 'retry'].includes(body.action)
+      || (body.reason !== undefined && (typeof body.reason !== 'string' || body.reason.length > 500))
+      || (body.retry_after_ms !== undefined && !Number.isSafeInteger(body.retry_after_ms))) {
+      return json({ error: 'invalid_role_grant_completion' }, 400);
+    }
+    const args = { grantId: grantComplete[1], leaseToken: body.lease_token };
+    let result;
+    if (body.action === 'granted') result = await repo.potwierdzNadanieGrantRoli(args);
+    else if (body.action === 'revoked') result = await repo.potwierdzOdebranieGrantRoli(args);
+    else if (body.action === 'blocked') result = await repo.zablokujNiejednoznacznyGrantRoli({ ...args, reason: body.reason });
+    else result = await repo.ponowGrantRoli({
+      ...args, error: body.reason, retryAfterMs: body.retry_after_ms ?? 30_000,
+    });
+    if (!result) return json({ error: 'stale_lease_or_invalid_state' }, 409);
+    return json({ success: true, grant: result });
+  }
   if (url.pathname === '/api/owner/start') {
     if (zapisyZamrozone(env)) return json({ error: 'migration_write_freeze' }, 503, { 'Retry-After': '120' });
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
