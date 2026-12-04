@@ -66,6 +66,8 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
   const stats = { checked: 0, added: 0, removed: 0, errors: 0 };
   let afterId = 0;
   let pages = 0;
+  let restartQueue = false;
+  let queueRestarts = 0;
   while (true) {
     const response = await workerRequest(`/api/role-grants?limit=50&after_id=${afterId}`);
     if (!response || !Array.isArray(response.tasks)) throw new Error('Worker zwrócił nieprawidłową kolejkę trwałych ról.');
@@ -135,13 +137,13 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           if (String(linked?.kick_user_id || '') !== String(task.kick_user_id)) {
             // Reconcile zmieni generację na revoke, jeżeli relink/unlink jest już trwały.
             await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
-            await save('retry', 'Powiązanie Kick nie odpowiada zadaniu grant; wymagany ponowny reconcile.', Date.now() + 30_000).catch(() => {});
+            await save('retry', 'Powiązanie Kick nie odpowiada zadaniu grant; wymagany ponowny reconcile.', Date.now() + 30_000);
             continue;
           }
           const sub = await checkSub(String(linked.username || ''), String(task.kick_user_id));
           if (sub?.status !== 'active' && sub?.subscribed !== true) {
             await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
-            await save('retry', 'Subskrypcja nie ma wiarygodnego statusu active.', Date.now() + 30_000).catch(() => {});
+            await save('retry', 'Subskrypcja nie ma wiarygodnego statusu active.', Date.now() + 30_000);
             continue;
           }
         }
@@ -192,13 +194,25 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
             await save('retry', 'Stan konta zmienił się podczas nadawania; wykonano kompensacyjne revoke.', Date.now() + 30_000).catch(() => {});
             continue;
           }
+          // Reconcile before committing completion; a concurrent relink/expiry may have changed intent.
+          await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
           await save('granted');
           stats.added += wasPresent ? 0 : 1;
         } else {
+          // Reconcile after revoke too: the same Kick identity may have been relinked while REST was in flight.
+          await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
           await save('revoked');
           stats.removed += wasPresent ? 1 : 0;
         }
       } catch (error) {
+        if (Number(error?.status) === 409 && queueRestarts < 2) {
+          // A newer D1 generation superseded this in-flight Discord mutation.
+          // Re-read the queue from the beginning and apply the current intent immediately.
+          restartQueue = true;
+          await workerRequest('/api/role-grants/reconcile', { method: 'POST' }).catch(() => {});
+          logFn(`Zadanie roli #${id} zostało zastąpione nowszą generacją; kolejka zostanie ponownie odczytana.`);
+          continue;
+        }
         stats.errors++;
         if (isPermanentRoleError(error)) {
           await save('failed', error.message).catch(() => {});
@@ -209,6 +223,13 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           logFn(`Ponowienie zadania roli #${id} za ${Math.ceil(retryDelay / 1000)} s: ${error.message}`);
         }
       }
+    }
+    if (restartQueue && queueRestarts < 2) {
+      queueRestarts++;
+      restartQueue = false;
+      afterId = 0;
+      pages = 0;
+      continue;
     }
     if (!response.next_cursor) break;
     const next = Number(response.next_cursor);
