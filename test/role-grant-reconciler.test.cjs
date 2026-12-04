@@ -12,7 +12,7 @@ const baseJob = (status) => ({
   role_id: '44556677889900112', status, attempt_count: 1,
 });
 
-function harness({ job = null, initialRoles = [], addError = null, memberError = null, removeError = null, config = { guildId: '12345678901234567', roleId: '44556677889900112' } } = {}) {
+function harness({ job = null, initialRoles = [], addError = null, memberError = null, removeError = null, completeGrantedError = null, config = { guildId: '12345678901234567', roleId: '44556677889900112' } } = {}) {
   const roles = new Set(initialRoles);
   const calls = [];
   let claimed = false;
@@ -59,6 +59,7 @@ function harness({ job = null, initialRoles = [], addError = null, memberError =
     if (route.endsWith('/complete')) {
       const body = JSON.parse(options.body);
       calls.push(['complete', body.action]);
+      if (body.action === 'granted' && completeGrantedError) throw completeGrantedError;
       return { success: true, grant: { status: body.action === 'granted' ? 'active' : body.action } };
     }
     throw new Error(`Unexpected Worker route: ${route}`);
@@ -198,4 +199,20 @@ test('brak lokalnej konfiguracji nigdy nie pozwala na nowe nadanie roli', async 
   assert.equal(h.calls.some(([kind]) => kind === 'add'), false);
   assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'retry'));
   assert.equal(stats.added, 0);
+});
+
+
+test('awaria D1 po udanym Discord add nie powoduje automatycznego usunięcia roli', async () => {
+  const h = harness({
+    job: baseJob('pending_grant'),
+    completeGrantedError: new Error('D1 finalization unavailable'),
+  });
+  const stats = await h.reconcile(() => {});
+  assert.equal(h.roles.has('44556677889900112'), true);
+  assert.ok(h.calls.some(([kind]) => kind === 'add'));
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'granted'));
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'retry'));
+  assert.equal(h.calls.some(([kind]) => kind === 'remove'), false);
+  assert.equal(stats.added, 0);
+  assert.equal(stats.errors, 1);
 });
