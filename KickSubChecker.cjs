@@ -255,6 +255,24 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
   }
 });
 
+client.on('guildMemberAdd', (member) => {
+  void (async () => {
+    try {
+      await workerRequest('/api/role-grants/wake', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guild_id: member.guild.id, discord_id: member.id }),
+      });
+      setTimeout(() => void syncRoles(), 1_500);
+    } catch (error) {
+      // KV/legacy deployments do not expose the durable wake endpoint.
+      if (Number(error?.status) !== 404) {
+        console.error('Nie udało się wznowić grantów po ponownym dołączeniu użytkownika:', error.message);
+      }
+    }
+  })();
+});
+
 client.once('clientReady', () => {
   console.log(`Zalogowano jako ${client.user.tag}`);
   setTimeout(() => void syncRoles(), 15_000);
