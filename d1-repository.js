@@ -285,11 +285,18 @@ export function utworzRepozytoriumD1(db) {
           WHERE broadcaster_id = ? AND discord_user_id = ? AND kick_user_id = ?
         )
         AND EXISTS (
-          SELECT 1 FROM subscriptions
-          WHERE broadcaster_id = ? AND kick_user_id = ?
-            AND expires_at_ms > ?
-            AND source IN ('channel.subscription.new', 'channel.subscription.renewal',
-                           'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
+          SELECT 1 FROM subscriptions current_sub
+          WHERE current_sub.broadcaster_id = ? AND current_sub.kick_user_id = ?
+            AND current_sub.expires_at_ms > ?
+            AND current_sub.source IN ('channel.subscription.new', 'channel.subscription.renewal',
+                                       'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
+            AND current_sub.subscriber_key = (
+              SELECT latest.subscriber_key FROM subscriptions latest
+              WHERE latest.broadcaster_id = current_sub.broadcaster_id
+                AND latest.kick_user_id = current_sub.kick_user_id
+              ORDER BY latest.expires_at_ms DESC, latest.subscriber_key DESC
+              LIMIT 1
+            )
         )
         AND EXISTS (
           SELECT 1 FROM guild_configs
@@ -308,7 +315,7 @@ export function utworzRepozytoriumD1(db) {
         RETURNING grant_id, status
       `).bind(
         grantId, kanal, guild, discord, kick, role, teraz, teraz,
-        kanal, discord, kick, kanal, kick, teraz, kanal, guild, role,
+        kanal, discord, kick, kanal, kick, teraz, kanal, kick, kanal, guild, role,
         kanal, guild, discord, kick, role,
       ).first();
       return wynik || null;
@@ -324,19 +331,19 @@ export function utworzRepozytoriumD1(db) {
             last_error = 'Subscription expiry confirmed by authoritative D1 record'
         WHERE broadcaster_id = ? AND status = 'active'
           AND EXISTS (
-            SELECT 1 FROM subscriptions known
-            WHERE known.broadcaster_id = role_grants.broadcaster_id
-              AND known.kick_user_id = role_grants.kick_user_id
-              AND known.source IN ('channel.subscription.new', 'channel.subscription.renewal',
-                                   'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM subscriptions active
-            WHERE active.broadcaster_id = role_grants.broadcaster_id
-              AND active.kick_user_id = role_grants.kick_user_id
-              AND active.expires_at_ms > ?
-              AND active.source IN ('channel.subscription.new', 'channel.subscription.renewal',
-                                    'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
+            SELECT 1 FROM subscriptions current_sub
+            WHERE current_sub.broadcaster_id = role_grants.broadcaster_id
+              AND current_sub.kick_user_id = role_grants.kick_user_id
+              AND current_sub.expires_at_ms <= ?
+              AND current_sub.source IN ('channel.subscription.new', 'channel.subscription.renewal',
+                                         'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
+              AND current_sub.subscriber_key = (
+                SELECT latest.subscriber_key FROM subscriptions latest
+                WHERE latest.broadcaster_id = current_sub.broadcaster_id
+                  AND latest.kick_user_id = current_sub.kick_user_id
+                ORDER BY latest.expires_at_ms DESC, latest.subscriber_key DESC
+                LIMIT 1
+              )
           )
       `).bind(teraz, kanal, teraz).run();
       sprawdzWynik(wynik, 'Planowanie odebrania wygasłych grantów');
@@ -393,12 +400,19 @@ export function utworzRepozytoriumD1(db) {
                   AND l.kick_user_id = role_grants.kick_user_id
               )
               AND EXISTS (
-                SELECT 1 FROM subscriptions s
-                WHERE s.broadcaster_id = role_grants.broadcaster_id
-                  AND s.kick_user_id = role_grants.kick_user_id
-                  AND s.expires_at_ms > ?
-                  AND s.source IN ('channel.subscription.new', 'channel.subscription.renewal',
-                                   'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
+                SELECT 1 FROM subscriptions current_sub
+                WHERE current_sub.broadcaster_id = role_grants.broadcaster_id
+                  AND current_sub.kick_user_id = role_grants.kick_user_id
+                  AND current_sub.expires_at_ms > ?
+                  AND current_sub.source IN ('channel.subscription.new', 'channel.subscription.renewal',
+                                             'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
+                  AND current_sub.subscriber_key = (
+                    SELECT latest.subscriber_key FROM subscriptions latest
+                    WHERE latest.broadcaster_id = current_sub.broadcaster_id
+                      AND latest.kick_user_id = current_sub.kick_user_id
+                    ORDER BY latest.expires_at_ms DESC, latest.subscriber_key DESC
+                    LIMIT 1
+                  )
               )
               AND EXISTS (
                 SELECT 1 FROM guild_configs g
@@ -569,7 +583,7 @@ export function utworzRepozytoriumD1(db) {
         SELECT kick_username, expires_at_ms, source
         FROM subscriptions
         WHERE broadcaster_id = ? AND kick_user_id = ?
-        ORDER BY expires_at_ms DESC
+        ORDER BY expires_at_ms DESC, subscriber_key DESC
         LIMIT 1
       `).bind(kanal, kickId).first();
       // Rekord legacy_unknown nie ma wiarygodnego pochodzenia. Sama data
