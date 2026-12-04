@@ -253,11 +253,15 @@ export function utworzRepozytoriumD1(db) {
             AND source IN ('channel.subscription.new', 'channel.subscription.renewal',
                            'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
         )
+        AND EXISTS (
+          SELECT 1 FROM guild_configs
+          WHERE broadcaster_id = ? AND guild_id = ? AND subscriber_role_id = ?
+        )
         ON CONFLICT DO NOTHING
         RETURNING grant_id, status
       `).bind(
         grantId, kanal, guild, discord, kick, role, teraz, teraz,
-        kanal, discord, kick, kanal, kick, teraz,
+        kanal, discord, kick, kanal, kick, teraz, kanal, guild, role,
       ).first();
       return wynik || null;
     },
@@ -296,7 +300,7 @@ export function utworzRepozytoriumD1(db) {
     },
 
     async potwierdzNadanieGrantRoli({ grantId, leaseToken }) {
-      const id = typeof grantId === 'string' && grantId.length <= 64 ? grantId : '';
+      const id = typeof grantId === 'string' && /^[0-9a-f-]{36}$/i.test(grantId) ? grantId : '';
       if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
       if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
         throw new TypeError('Nieprawidłowy token lease grantu.');
@@ -319,6 +323,12 @@ export function utworzRepozytoriumD1(db) {
                   AND s.source IN ('channel.subscription.new', 'channel.subscription.renewal',
                                    'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
               )
+              AND EXISTS (
+                SELECT 1 FROM guild_configs g
+                WHERE g.broadcaster_id = role_grants.broadcaster_id
+                  AND g.guild_id = role_grants.guild_id
+                  AND g.subscriber_role_id = role_grants.role_id
+              )
               THEN 'active' ELSE 'pending_revoke' END,
             granted_at_ms = ?, revoked_at_ms = NULL, updated_at_ms = ?,
             next_attempt_at_ms = 0, last_error = NULL,
@@ -331,7 +341,7 @@ export function utworzRepozytoriumD1(db) {
     },
 
     async potwierdzOdebranieGrantRoli({ grantId, leaseToken }) {
-      const id = typeof grantId === 'string' && grantId.length <= 64 ? grantId : '';
+      const id = typeof grantId === 'string' && /^[0-9a-f-]{36}$/i.test(grantId) ? grantId : '';
       if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
       if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
         throw new TypeError('Nieprawidłowy token lease grantu.');
@@ -350,7 +360,7 @@ export function utworzRepozytoriumD1(db) {
     },
 
     async zablokujNiejednoznacznyGrantRoli({ grantId, leaseToken, reason }) {
-      const id = typeof grantId === 'string' && grantId.length <= 64 ? grantId : '';
+      const id = typeof grantId === 'string' && /^[0-9a-f-]{36}$/i.test(grantId) ? grantId : '';
       if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
       if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
         throw new TypeError('Nieprawidłowy token lease grantu.');
@@ -369,7 +379,7 @@ export function utworzRepozytoriumD1(db) {
     },
 
     async ponowGrantRoli({ grantId, leaseToken, error, retryAfterMs = 30_000 }) {
-      const id = typeof grantId === 'string' && grantId.length <= 64 ? grantId : '';
+      const id = typeof grantId === 'string' && /^[0-9a-f-]{36}$/i.test(grantId) ? grantId : '';
       if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
       if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
         throw new TypeError('Nieprawidłowy token lease grantu.');
