@@ -44,9 +44,12 @@ function createRoleGrantReconciler({
       || !['pending_grant', 'pending_revoke'].includes(job.status)) {
       throw new Error('Worker zwrócił nieprawidłowe zadanie ledgeru ról.');
     }
-    if (job.guild_id !== config.guildId
-      || (job.status === 'pending_grant' && job.role_id !== config.roleId)) {
-      await retry(job, new Error('Grant does not match the current local Discord guild/role configuration.'));
+    // Revocations are authorized by the durable ledger, not today's local config.
+    // New grants still require an exact match with an available local configuration.
+    if (job.status === 'pending_grant'
+      && (!config?.guildId || !config?.roleId
+        || job.guild_id !== config.guildId || job.role_id !== config.roleId)) {
+      await retry(job, new Error('Pending grant does not match an available local Discord guild/role configuration.'));
       stats.errors++;
       return;
     }
@@ -170,56 +173,57 @@ function createRoleGrantReconciler({
     running = true;
     const stats = { checked: 0, added: 0, removed: 0, errors: 0 };
     try {
-      const config = loadConfig();
-      if (!config.guildId || !config.roleId) {
-        logFn('Synchronizacja pominięta: skonfiguruj rolę komendą /config-rola.');
-        return stats;
-      }
-      const guild = await client.guilds.fetch(config.guildId);
+      const config = loadConfig() || {};
+      const hasLocalConfig = Boolean(config.guildId && config.roleId);
       let configuredRole = null;
-      try {
-        configuredRole = await guild.roles.fetch(config.roleId);
-      } catch (error) {
-        if (!isUnknownRole(error)) throw error;
-      }
-      if (!configuredRole) {
-        logFn('Skonfigurowana rola nie istnieje; pomijam nowe granty, ale nadal rozliczam oczekujące odebrania.');
+      if (hasLocalConfig) {
+        const guild = await client.guilds.fetch(config.guildId);
+        try {
+          configuredRole = await guild.roles.fetch(config.roleId);
+        } catch (error) {
+          if (!isUnknownRole(error)) throw error;
+        }
+        if (!configuredRole) {
+          logFn('Skonfigurowana rola nie istnieje; pomijam nowe granty, ale nadal rozliczam oczekujące odebrania.');
+        }
+      } else {
+        logFn('Brak lokalnej konfiguracji roli; pomijam nowe granty, ale nadal rozliczam oczekujące odebrania z ledgeru.');
       }
 
-      // Reconcile desired grants only from Worker-verified D1 identity and subscription data.
-      let cursor = null;
-      let pageCount = 0;
-      do {
-        const params = new URLSearchParams({ limit: '100' });
-        if (cursor) params.set('cursor', cursor);
-        const page = await workerRequest(`/api/links?${params.toString()}`);
-        if (!page || !Array.isArray(page.links)
-          || (page.next_cursor != null && typeof page.next_cursor !== 'string')) {
-          throw new Error('Worker zwrócił nieprawidłową stronę powiązań.');
-        }
-        for (const link of page.links) {
-          const discordId = String(link.discord_id || '');
-          const kickId = String(link.kick_user_id || '');
-          if (!/^\d{17,20}$/.test(discordId) || !/^\d{1,32}$/.test(kickId)) {
-            stats.errors++;
-            continue;
+      // Ensure new grants only while a valid local guild/role config exists.
+      // Always run the revoke queue: its durable ledger contains the original guild
+      // and role IDs, so local config loss must not strand bot-owned roles.
+      if (configuredRole) {
+        let cursor = null;
+        let pageCount = 0;
+        do {
+          const params = new URLSearchParams({ limit: '100' });
+          if (cursor) params.set('cursor', cursor);
+          const page = await workerRequest(`/api/links?${params.toString()}`);
+          if (!page || !Array.isArray(page.links)
+            || (page.next_cursor != null && typeof page.next_cursor !== 'string')) {
+            throw new Error('Worker zwrócił nieprawidłową stronę powiązań.');
           }
-          stats.checked++;
-          // Worker checks the authoritative D1 link, subscription source and expiry.
-          // Calling ensure for every link is one request per user and never grants on unknown/inactive data.
-          if (configuredRole) {
+          for (const link of page.links) {
+            const discordId = String(link.discord_id || '');
+            const kickId = String(link.kick_user_id || '');
+            if (!/^\\d{17,20}$/.test(discordId) || !/^\\d{1,32}$/.test(kickId)) {
+              stats.errors++;
+              continue;
+            }
+            stats.checked++;
             await workerRequest('/api/role-grants/ensure', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ discord_id: discordId, kick_user_id: kickId }),
             });
           }
-        }
-        cursor = page.next_cursor || null;
-        pageCount++;
-        if (cursor && page.links.length === 0) throw new Error('Worker zwrócił pustą stronę z kursorem.');
-        if (pageCount > 100) throw new Error('Przekroczono limit stron powiązań na jeden cykl.');
-      } while (cursor);
+          cursor = page.next_cursor || null;
+          pageCount++;
+          if (cursor && page.links.length === 0) throw new Error('Worker zwrócił pustą stronę z kursorem.');
+          if (pageCount > 100) throw new Error('Przekroczono limit stron powiązań na jeden cykl.');
+        } while (cursor);
+      }
 
       await workerRequest('/api/role-grants/prepare', { method: 'POST' });
       for (let count = 0; count < 100; count++) {
