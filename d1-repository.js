@@ -297,6 +297,28 @@ export function utworzRepozytoriumD1(db) {
       return wynik || null;
     },
 
+    async zaplanujOdebraniaWygaslychGrantow({ broadcasterId }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const teraz = Date.now();
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = 'pending_revoke', updated_at_ms = ?, next_attempt_at_ms = 0,
+            lease_token = NULL, lease_expires_at_ms = NULL,
+            last_error = 'Subscription expiry confirmed by authoritative D1 record'
+        WHERE broadcaster_id = ? AND status = 'active'
+          AND EXISTS (
+            SELECT 1 FROM subscriptions s
+            WHERE s.broadcaster_id = role_grants.broadcaster_id
+              AND s.kick_user_id = role_grants.kick_user_id
+              AND s.expires_at_ms <= ?
+              AND s.source IN ('channel.subscription.new', 'channel.subscription.renewal',
+                               'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
+          )
+      `).bind(teraz, kanal, teraz).run();
+      sprawdzWynik(wynik, 'Planowanie odebrania wygasłych grantów');
+      return Number(wynik.meta?.changes || 0);
+    },
+
     async przejmijGrantRoli({ broadcasterId, leaseMs = 60_000 }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const czasLease = Number(leaseMs);
