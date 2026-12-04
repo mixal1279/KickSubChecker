@@ -17,6 +17,17 @@ const {
   applyRoleMutation,
 } = require('./role-sync.cjs');
 
+async function withDependency(dependency, action) {
+  try {
+    return await action();
+  } catch (error) {
+    if (error && typeof error === 'object') {
+      try { error.dependency = dependency; } catch {}
+    }
+    throw error;
+  }
+}
+
 function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, manageRolesPermission }) {
   if (!client || typeof loadConfig !== 'function' || typeof workerRequest !== 'function' ||
       typeof checkSub !== 'function' || manageRolesPermission == null) {
@@ -39,9 +50,9 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
         return stats;
       }
 
-      const guild = await client.guilds.fetch(config.guildId);
-      const role = await guild.roles.fetch(config.roleId);
-      const botMember = await guild.members.fetchMe();
+      const guild = await withDependency('discord', () => client.guilds.fetch(config.guildId));
+      const role = await withDependency('discord', () => guild.roles.fetch(config.roleId));
+      const botMember = await withDependency('discord', () => guild.members.fetchMe());
       if (!botMember.permissions.has(manageRolesPermission)) {
         logFn('Synchronizacja przerwana: bot nie ma uprawnienia Zarządzanie rolami (Manage Roles).');
         stats.errors++;
@@ -59,7 +70,7 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
       do {
         const params = new URLSearchParams({ limit: '100' });
         if (cursor) params.set('cursor', cursor);
-        const linksResponse = await workerRequest(`/api/links?${params.toString()}`);
+        const linksResponse = await withDependency('worker', () => workerRequest(`/api/links?${params.toString()}`));
         if (!linksResponse || !Array.isArray(linksResponse.links)
           || (linksResponse.next_cursor != null && typeof linksResponse.next_cursor !== 'string')) {
           throw new Error('Worker zwrócił nieprawidłową stronę powiązań.');
@@ -83,8 +94,8 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
 
         try {
           const [dataResult, memberResult] = await Promise.allSettled([
-            checkSub(username, kickUserId || null),
-            guild.members.fetch({ user: discordId, force: true }),
+            withDependency('worker', () => checkSub(username, kickUserId || null)),
+            withDependency('discord', () => guild.members.fetch({ user: discordId, force: true })),
           ]);
           const transientFailure = getTransientSyncFailure(dataResult, memberResult);
           if (transientFailure) {
@@ -125,26 +136,26 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
           const action = decideRoleAction(status, hasRole);
 
           if (action === 'add' || action === 'remove') {
-            const latestStatus = resolveSubscriptionStatus(await checkSub(username, kickUserId || null));
+            const latestStatus = resolveSubscriptionStatus(await withDependency('worker', () => checkSub(username, kickUserId || null)));
             if (!isStatusStillCurrent(action, latestStatus)) {
               logFn(`Pominięto zmianę roli dla ${username}: status subskrypcji zmienił się lub jest nieznany.`);
               continue;
             }
             // Ostatni odczyt tożsamości wykonujemy bezpośrednio przed mutacją,
             // aby ograniczyć okno wyścigu przy równoczesnym przepięciu konta Kick.
-            const currentLink = await workerRequest(`/api/link?discord_id=${encodeURIComponent(discordId)}`);
+            const currentLink = await withDependency('worker', () => workerRequest(`/api/link?discord_id=${encodeURIComponent(discordId)}`));
             if (!isSameLinkedAccount(link, currentLink)) {
               logFn(`Pominięto zmianę roli dla ${username}: konto Kick zostało zmienione lub odłączone podczas synchronizacji.`);
               continue;
             }
-            const mutation = await applyRoleMutation({
+            const mutation = await withDependency('discord', () => applyRoleMutation({
               mutate: () => action === 'add'
                 ? member.roles.add(role, 'Aktywna subskrypcja Kick')
                 : member.roles.remove(role, 'Potwierdzony brak aktywnej subskrypcji Kick'),
-              fetchFreshMember: () => guild.members.fetch({ user: discordId, force: true }),
+              fetchFreshMember: () => withDependency('discord', () => guild.members.fetch({ user: discordId, force: true })),
               roleId: role.id,
               desiredHasRole: action === 'add',
-            });
+            }));
             if (mutation.status === 'unconfirmed') {
               discordUnavailable = true;
               stats.errors++;
@@ -163,13 +174,25 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
             logFn(`Pominięto zmianę roli dla ${username}: brak wiarygodnych danych o subskrypcji.`);
           }
         } catch (error) {
-          if (isTransientWorkerError(error) || isFatalWorkerError(error)) {
+          if (error.dependency === 'worker' && (isTransientWorkerError(error) || isFatalWorkerError(error))) {
             workerUnavailable = true;
             stats.errors++;
             logFn(`Przerwano synchronizację: Cloudflare Worker jest niedostępny lub odrzuca żądania (${error.message}).`);
             break;
           }
-          if (isFatalDiscordError(error)) {
+          if (error.dependency === 'discord' && (isTransientDiscordError(error) || isFatalDiscordError(error))) {
+            discordUnavailable = true;
+            stats.errors++;
+            logFn(`Przerwano synchronizację: Discord API jest niedostępne lub odmawia dostępu (${error.message}). Sprawdź uprawnienia bota.`);
+            break;
+          }
+          if (!error.dependency && (isTransientWorkerError(error) || isFatalWorkerError(error))) {
+            workerUnavailable = true;
+            stats.errors++;
+            logFn(`Przerwano synchronizację: Cloudflare Worker jest niedostępny lub odrzuca żądania (${error.message}).`);
+            break;
+          }
+          if (!error.dependency && isFatalDiscordError(error)) {
             discordUnavailable = true;
             stats.errors++;
             logFn(`Przerwano synchronizację: Discord odmawia dostępu (${error.message}). Sprawdź uprawnienia bota.`);
@@ -191,10 +214,16 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
         logFn('Synchronizacja przerwana: skonfigurowany serwer Discord nie istnieje lub bot utracił do niego dostęp (Unknown Guild).');
       } else if (isUnknownRoleError(error)) {
         logFn('Synchronizacja przerwana: skonfigurowana rola nie istnieje na serwerze (Unknown Role).');
-      } else if (isTransientWorkerError(error) || isFatalWorkerError(error)) {
+      } else if (error.dependency === 'worker' && (isTransientWorkerError(error) || isFatalWorkerError(error))) {
         workerUnavailable = true;
         logFn(`Synchronizacja przerwana: Cloudflare Worker jest niedostępny lub odrzuca żądania (${error.message}). Sprawdź WORKER_URL i BOT_API_SECRET.`);
-      } else if (isTransientDiscordError(error) || isFatalDiscordError(error)) {
+      } else if (error.dependency === 'discord' && (isTransientDiscordError(error) || isFatalDiscordError(error))) {
+        discordUnavailable = true;
+        logFn(`Synchronizacja przerwana: Discord API jest niedostępne lub odmawia dostępu (${error.message}). Sprawdź stan API, uprawnienia bota i konfigurację serwera.`);
+      } else if (!error.dependency && (isTransientWorkerError(error) || isFatalWorkerError(error))) {
+        workerUnavailable = true;
+        logFn(`Synchronizacja przerwana: Cloudflare Worker jest niedostępny lub odrzuca żądania (${error.message}). Sprawdź WORKER_URL i BOT_API_SECRET.`);
+      } else if (!error.dependency && (isTransientDiscordError(error) || isFatalDiscordError(error))) {
         discordUnavailable = true;
         logFn(`Synchronizacja przerwana: Discord API jest niedostępne lub odmawia dostępu (${error.message}). Sprawdź stan API, uprawnienia bota i konfigurację serwera.`);
       } else {
