@@ -275,24 +275,19 @@ export function utworzRepozytoriumD1(db) {
       const kickId = kickUserId == null || kickUserId === '' ? null : wymagajId(kickUserId, 'ID użytkownika Kick');
       const nick = kickUsername == null || kickUsername === '' ? null : normalizujNick(kickUsername);
       if (!kickId && !nick) throw new TypeError('Podaj ID lub nick użytkownika Kick.');
-      // ID Kick jest identyfikatorem nadrzędnym. Nie wolno przechodzić na nick,
-      // jeśli ID podano, ale nie znaleziono po nim rekordu.
-      const zapytanie = kickId
-        ? db.prepare(`
-            SELECT kick_username, expires_at_ms, source
-            FROM subscriptions
-            WHERE broadcaster_id = ? AND kick_user_id = ?
-            ORDER BY expires_at_ms DESC
-            LIMIT 1
-          `).bind(kanal, kickId)
-        : db.prepare(`
-            SELECT kick_username, expires_at_ms, source
-            FROM subscriptions
-            WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
-            ORDER BY expires_at_ms DESC
-            LIMIT 1
-          `).bind(kanal, nick);
-      const rekord = await zapytanie.first();
+      // Sam nick nie jest dowodem tożsamości: może zostać zmieniony lub
+      // przejęty przez inną osobę. Bez stabilnego Kick User ID status musi
+      // pozostać unknown, bez odpytywania historycznych rekordów po nicku.
+      if (!kickId) {
+        return { status: 'unknown', subscribed: null, expires_at_ms: null };
+      }
+      const rekord = await db.prepare(`
+        SELECT kick_username, expires_at_ms, source
+        FROM subscriptions
+        WHERE broadcaster_id = ? AND kick_user_id = ?
+        ORDER BY expires_at_ms DESC
+        LIMIT 1
+      `).bind(kanal, kickId).first();
       // Rekord legacy_unknown nie ma wiarygodnego pochodzenia. Sama data
       // wygaśnięcia nie może być podstawą do nadania ani odebrania roli.
       // Nieznane/null źródło również traktujemy zachowawczo (fail-closed).
