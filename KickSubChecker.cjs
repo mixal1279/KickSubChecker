@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
-  EmbedBuilder, PermissionFlagsBits
+  EmbedBuilder, PermissionFlagsBits, ButtonBuilder, ActionRowBuilder, ButtonStyle
 } = require('discord.js');
 const { createRoleSyncRunner } = require('./role-sync-runner.cjs');
 const { CommandCooldowns } = require('./command-cooldowns.cjs');
@@ -20,6 +20,7 @@ const commandCooldowns = new CommandCooldowns({
   'sprawdz-suba': 5_000,
   'moj-status': 5_000,
   'polacz-konto': 60_000,
+  'odlacz-konto': 60_000,
   'sprawdz-teraz': 30_000,
 });
 
@@ -57,6 +58,7 @@ const commands = [
   new SlashCommandBuilder().setName('sprawdz-suba').setDescription('Sprawdza aktywną subskrypcję na kanale Kick')
     .addStringOption(o => o.setName('nick').setDescription('Nick użytkownika na Kicku').setRequired(true)),
   new SlashCommandBuilder().setName('polacz-konto').setDescription('Bezpiecznie połącz swoje konto Kick przez OAuth'),
+  new SlashCommandBuilder().setName('odlacz-konto').setDescription('Odłącza Twoje konto Kick i kolejkuje odebranie roli'),
   new SlashCommandBuilder().setName('moj-status').setDescription('Sprawdza status subskrypcji połączonego konta Kick'),
   new SlashCommandBuilder().setName('config-rola').setDescription('(Admin) Ustawia rolę aktywnych subskrybentów')
     .addRoleOption(o => o.setName('rola').setDescription('Rola nadawana subskrybentom').setRequired(true))
@@ -168,6 +170,43 @@ client.on('interactionCreate', async interaction => {
 ${result.url}
 
 Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania roli.`);
+    } else if (interaction.commandName === 'odlacz-konto') {
+      if (await odmowJesliCooldown(interaction)) return;
+      await interaction.deferReply({ ephemeral: true });
+      const suffix = interaction.id;
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`unlink-confirm:${suffix}`).setLabel('Tak, odłącz konto').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId(`unlink-cancel:${suffix}`).setLabel('Anuluj').setStyle(ButtonStyle.Secondary),
+      );
+      const prompt = await interaction.editReply({
+        content: 'Czy na pewno chcesz odłączyć swoje konto Kick? Powiązanie zostanie usunięte, a odebranie roli zapisane w trwałej kolejce. Jeśli Discord API będzie niedostępne, zadanie pozostanie do ponowienia.',
+        components: [row],
+      });
+      const confirmation = await prompt.awaitMessageComponent({
+        time: 30_000,
+        filter: (component) => component.user.id === interaction.user.id
+          && ['unlink-confirm:', 'unlink-cancel:'].some((prefix) => component.customId.startsWith(prefix)),
+      }).catch(() => null);
+      if (!confirmation) {
+        await interaction.editReply({ content: 'Potwierdzenie wygasło. Konto nie zostało odłączone.', components: [] });
+        return;
+      }
+      await confirmation.deferUpdate();
+      if (confirmation.customId.startsWith('unlink-cancel:')) {
+        await interaction.editReply({ content: 'Anulowano. Konto pozostaje połączone.', components: [] });
+        return;
+      }
+      const result = await workerRequest('/api/link/unlink', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ discord_id: interaction.user.id }),
+      });
+      await interaction.editReply({
+        content: result.unlinked
+          ? 'Konto Kick zostało odłączone. Odebranie roli zapisano w trwałej kolejce i zostanie potwierdzone przez Discord REST.'
+          : 'Worker nie potwierdził odłączenia konta.',
+        components: [],
+      });
     } else if (interaction.commandName === 'moj-status') {
       if (await odmowJesliCooldown(interaction)) return;
       await interaction.deferReply({ ephemeral: true });
