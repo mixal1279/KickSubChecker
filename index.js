@@ -1331,6 +1331,11 @@ async function handleApi(request, env) {
     if (userId && !/^[0-9]{1,32}$/.test(userId)) return json({ error: 'invalid_user_id' }, 400);
     if (!userId && !USERNAME_RE.test(username)) return json({ error: 'invalid_username' }, 400);
     if (username && !USERNAME_RE.test(username)) return json({ error: 'invalid_username' }, 400);
+    // Nick służy wyłącznie do prezentacji. Tożsamość subskrybenta
+    // weryfikujemy stabilnym Kick User ID, nigdy historycznym nickiem.
+    if (!userId) {
+      return json({ username: username || null, known: false, status: 'unknown', subscribed: null, expires_at: null });
+    }
 
     const repo = repozytorium(env);
     if (repo) {
