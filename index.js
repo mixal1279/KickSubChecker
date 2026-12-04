@@ -1387,9 +1387,9 @@ async function handleApi(request, env) {
     try { body = JSON.parse(raw); } catch { return json({ error: 'invalid_json' }, 400); }
     if (!body || typeof body !== 'object' || Array.isArray(body)
       || Object.keys(body).some((key) => !['guild_id', 'role_id', 'actor_id'].includes(key))
-      || !/^\d{17,20}$/.test(String(body.guild_id || ''))
-      || !/^\d{17,20}$/.test(String(body.role_id || ''))
-      || !/^\d{17,20}$/.test(String(body.actor_id || ''))) {
+      || typeof body.guild_id !== 'string' || !/^\d{17,20}$/.test(body.guild_id)
+      || typeof body.role_id !== 'string' || !/^\d{17,20}$/.test(body.role_id)
+      || typeof body.actor_id !== 'string' || !/^\d{17,20}$/.test(body.actor_id)) {
       return json({ error: 'invalid_role_config' }, 400);
     }
     const broadcasterId = await pobierzBroadcasterId(env);
@@ -1418,8 +1418,8 @@ async function handleApi(request, env) {
     try { body = JSON.parse(raw); } catch { return json({ error: 'invalid_json' }, 400); }
     if (!body || typeof body !== 'object' || Array.isArray(body)
       || Object.keys(body).some((key) => !['discord_id', 'kick_user_id'].includes(key))
-      || !/^\d{17,20}$/.test(String(body.discord_id || ''))
-      || !/^\d{1,32}$/.test(String(body.kick_user_id || ''))) {
+      || typeof body.discord_id !== 'string' || !/^\d{17,20}$/.test(body.discord_id)
+      || typeof body.kick_user_id !== 'string' || !/^\d{1,32}$/.test(body.kick_user_id)) {
       return json({ error: 'invalid_role_grant_request' }, 400);
     }
     const broadcasterId = await pobierzBroadcasterId(env);
