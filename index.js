@@ -1335,7 +1335,7 @@ async function handleApi(request, env) {
   if (['/api/check', '/api/link', '/api/links', '/api/role-grants'].includes(url.pathname) && request.method !== 'GET') {
     return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   }
-  if (['/api/role-grants/claim', '/api/role-grants/result', '/api/role-grants/reconcile'].includes(url.pathname) && request.method !== 'POST') {
+  if (['/api/role-grants/claim', '/api/role-grants/result', '/api/role-grants/reconcile', '/api/link/unlink'].includes(url.pathname) && request.method !== 'POST') {
     return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
     return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
@@ -1464,6 +1464,33 @@ async function handleApi(request, env) {
     const ownerToken = randomString(32);
     await zapiszTokenJednorazowy(env, ownerToken, 'owner-start', { created_at: Date.now() });
     return json({ url: `${url.origin}/authorize?${new URLSearchParams({ owner_token: ownerToken })}` });
+  }
+  if (url.pathname === '/api/link/unlink') {
+    if (zapisyZamrozone(env)) return json({ error: 'migration_write_freeze' }, 503, { 'Retry-After': '120' });
+    const contentType = request.headers.get('Content-Type') || '';
+    if (!/^application\\/json(?:\\s*;|\\s*$)/i.test(contentType)) return json({ error: 'content_type_must_be_json' }, 415);
+    let rawBody;
+    try { rawBody = await odczytajBodyZLimitem(request, 1024); } catch { return json({ error: 'invalid_request_body' }, 400); }
+    if (rawBody === null) return json({ error: 'payload_too_large' }, 413);
+    let body;
+    try { body = JSON.parse(rawBody); } catch { return json({ error: 'invalid_json' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((key) => key !== 'discord_id')
+      || typeof body.discord_id !== 'string' || !/^\\d{17,20}$/.test(body.discord_id)) {
+      return json({ error: 'invalid_request_body' }, 400);
+    }
+    const rateLimit = await sprawdzLimitZadan(env, `discord:${body.discord_id}`, 'unlink-account', 3, 10 * 60_000);
+    if (!rateLimit.allowed) {
+      return json({ error: rateLimit.unavailable ? 'rate_limit_unavailable' : 'rate_limited' },
+        rateLimit.unavailable ? 503 : 429, { 'Retry-After': String(rateLimit.retryAfterSeconds) });
+    }
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'durable_unlink_requires_d1' }, 409);
+    const broadcasterId = await pobierzBroadcasterId(env);
+    const linked = await repo.pobierzPowiazanie({ broadcasterId, discordUserId: body.discord_id });
+    if (!linked) return json({ error: 'account_not_linked' }, 404);
+    await repo.odlaczKonto({ broadcasterId, discordUserId: body.discord_id });
+    return json({ unlinked: true, revoke_queued: true });
   }
   if (url.pathname === '/api/link/start') {
     if (zapisyZamrozone(env)) return json({ error: 'migration_write_freeze' }, 503, { 'Retry-After': '120' });
