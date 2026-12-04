@@ -1392,8 +1392,14 @@ async function handleApi(request, env) {
       || !/^\d{17,20}$/.test(String(body.actor_id || ''))) {
       return json({ error: 'invalid_role_config' }, 400);
     }
+    const broadcasterId = await pobierzBroadcasterId(env);
+    const existingConfig = await repo.pobierzKonfiguracjeRoli({ broadcasterId });
+    if (existingConfig?.ambiguous
+      || (existingConfig && existingConfig.guild_id !== body.guild_id)) {
+      return json({ error: 'different_discord_guild_already_configured' }, 409);
+    }
     await repo.ustawRole({
-      broadcasterId: await pobierzBroadcasterId(env),
+      broadcasterId,
       guildId: body.guild_id, roleId: body.role_id, actorId: body.actor_id,
     });
     return json({ success: true });
@@ -1418,7 +1424,7 @@ async function handleApi(request, env) {
     }
     const broadcasterId = await pobierzBroadcasterId(env);
     const config = await repo.pobierzKonfiguracjeRoli({ broadcasterId });
-    if (!config) return json({ error: 'role_config_missing_or_ambiguous' }, 409);
+    if (!config || config.ambiguous) return json({ error: 'role_config_missing_or_ambiguous' }, 409);
     const grant = await repo.utworzGrantRoli({
       broadcasterId, guildId: config.guild_id, discordUserId: body.discord_id,
       kickUserId: body.kick_user_id, roleId: config.subscriber_role_id,
