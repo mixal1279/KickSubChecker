@@ -12,7 +12,7 @@ const baseJob = (status) => ({
   role_id: '44556677889900112', status, attempt_count: 1,
 });
 
-function harness({ job = null, initialRoles = [], addError = null, memberError = null } = {}) {
+function harness({ job = null, initialRoles = [], addError = null, memberError = null, removeError = null } = {}) {
   const roles = new Set(initialRoles);
   const calls = [];
   let claimed = false;
@@ -27,7 +27,7 @@ function harness({ job = null, initialRoles = [], addError = null, memberError =
         }
         roles.add(id);
       },
-      remove: async (id) => { calls.push(['remove', id]); roles.delete(id); },
+      remove: async (id) => { calls.push(['remove', id]); if (removeError) throw removeError; roles.delete(id); },
     },
   };
   const guild = {
@@ -126,6 +126,44 @@ test('pending_revoke usuwa wyłącznie rolę wskazaną przez ledger i potwierdza
   assert.equal(h.roles.has('manual-other-role'), true);
   assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'revoked'));
   assert.equal(stats.removed, 1);
+});
+
+test('błąd 429 przy odbieraniu pozostawia grant do ponowienia', async () => {
+  const h = harness({
+    job: baseJob('pending_revoke'),
+    initialRoles: ['44556677889900112'],
+    removeError: Object.assign(new Error('Rate limited'), { status: 429 }),
+  });
+  const stats = await h.reconcile(() => {});
+  assert.equal(h.roles.has('44556677889900112'), true);
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'retry'));
+  assert.equal(stats.removed, 0);
+  assert.equal(stats.errors, 1);
+});
+
+test('błąd 503 przy pobieraniu członka nie jest traktowany jako brak członka', async () => {
+  const h = harness({
+    job: baseJob('pending_revoke'),
+    initialRoles: ['44556677889900112'],
+    memberError: Object.assign(new Error('Discord unavailable'), { status: 503 }),
+  });
+  const stats = await h.reconcile(() => {});
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'retry'));
+  assert.equal(h.calls.some(([kind, action]) => kind === 'complete' && action === 'revoked'), false);
+  assert.equal(stats.removed, 0);
+  assert.equal(stats.errors, 1);
+});
+
+test('timeout przy add bez roli na świeżym odczycie planuje retry', async () => {
+  const h = harness({
+    job: baseJob('pending_grant'),
+    addError: { applyBeforeThrow: false, error: Object.assign(new Error('timeout'), { status: 504 }) },
+  });
+  const stats = await h.reconcile(() => {});
+  assert.equal(h.roles.has('44556677889900112'), false);
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'retry'));
+  assert.equal(stats.added, 0);
+  assert.equal(stats.errors, 1);
 });
 
 test('brak członka Discord przy pending_revoke finalizuje usunięcie bez próby mutacji', async () => {
