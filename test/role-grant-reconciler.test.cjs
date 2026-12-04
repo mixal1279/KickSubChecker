@@ -12,7 +12,7 @@ const baseJob = (status) => ({
   role_id: '44556677889900112', status, attempt_count: 1,
 });
 
-function harness({ job = null, initialRoles = [], addError = null, memberError = null, removeError = null, completeGrantedError = null, config = { guildId: '12345678901234567', roleId: '44556677889900112' } } = {}) {
+function harness({ job = null, links = [{ discord_id: '22345678901234567', username: 'viewer', kick_user_id: '33445566778899001' }], initialRoles = [], addError = null, memberError = null, removeError = null, completeGrantedError = null, config = { guildId: '12345678901234567', roleId: '44556677889900112' } } = {}) {
   const roles = new Set(initialRoles);
   const calls = [];
   let claimed = false;
@@ -47,7 +47,7 @@ function harness({ job = null, initialRoles = [], addError = null, memberError =
   const workerRequest = async (route, options = {}) => {
     calls.push(['worker', route, options.method || 'GET']);
     if (route.startsWith('/api/links?')) {
-      return { links: [{ discord_id: '22345678901234567', username: 'viewer', kick_user_id: '33445566778899001' }], next_cursor: null };
+      return { links, next_cursor: null };
     }
     if (route === '/api/role-grants/ensure') return { success: true, created: true };
     if (route === '/api/role-grants/prepare') return { success: true, scheduled_revocations: 0 };
@@ -215,4 +215,15 @@ test('awaria D1 po udanym Discord add nie powoduje automatycznego usunięcia rol
   assert.equal(h.calls.some(([kind]) => kind === 'remove'), false);
   assert.equal(stats.added, 0);
   assert.equal(stats.errors, 1);
+});
+
+
+test('nieprawidłowe ID linku nie trafia do endpointu ensure', async () => {
+  const h = harness({
+    links: [{ discord_id: 'not-a-snowflake', username: 'viewer', kick_user_id: 'not-a-kick-id' }],
+  });
+  const stats = await h.reconcile(() => {});
+  assert.equal(stats.checked, 0);
+  assert.equal(stats.errors, 1);
+  assert.equal(h.calls.some(([kind, route]) => kind === 'worker' && route === '/api/role-grants/ensure'), false);
 });
