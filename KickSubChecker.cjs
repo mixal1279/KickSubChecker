@@ -129,7 +129,6 @@ const syncRoles = createRoleGrantReconciler({
   client,
   loadConfig,
   workerRequest,
-  checkSub,
   manageRolesPermission: PermissionFlagsBits.ManageRoles,
 });
 
