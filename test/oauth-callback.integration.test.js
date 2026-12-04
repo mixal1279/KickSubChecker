@@ -547,7 +547,7 @@ test('callback OAuth widza zapisuje powiązanie przez D1', async () => {
   assert.match(batch.polecenia[0].sql, /INSERT INTO role_grants/);
   assert.match(batch.polecenia[1].sql, /DELETE FROM account_links/);
   assert.match(batch.polecenia[2].sql, /INSERT INTO account_links/);
-  assert.deepEqual(batch.polecenia[2].args.slice(0, 4),
+  assert.deepEqual(batch.polecenia[2].args.slice(0, 4), [
     '123456789', '123456789012345678', '987654321', 'linkedd1user',
   ]);
 });
