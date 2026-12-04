@@ -164,6 +164,20 @@ test('Discord 429 respektuje retry_after z odpowiedzi API', async () => {
   assert.equal(stats.errors, 1);
 });
 
+test('Worker 503 respektuje przekazany Retry-After', async () => {
+  const h = harness({
+    job: baseJob('pending_revoke'),
+    memberError: Object.assign(new Error('Worker unavailable'), {
+      status: 503, retryAfter: 5_000,
+    }),
+  });
+  const stats = await h.reconcile(() => {});
+  const retryCall = h.calls.find(([kind, action]) => kind === 'complete' && action === 'retry');
+  assert.ok(retryCall);
+  assert.equal(retryCall[2], 5_250);
+  assert.equal(stats.errors, 1);
+});
+
 test('timeout po skutecznym remove pozostawia rolę zdjętą i planuje bezpieczne ponowienie', async () => {
   const h = harness({
     job: baseJob('pending_revoke'),
