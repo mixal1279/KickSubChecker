@@ -37,9 +37,10 @@ function createRoleGrantReconciler({
   async function processJob(job, config, stats, logFn) {
     if (!job || !/^[0-9a-f-]{36}$/i.test(String(job.grant_id || ''))
       || !/^[0-9a-f-]{36}$/i.test(String(job.lease_token || ''))
-      || !/^\d{1,32}$/.test(String(job.guild_id || ''))
-      || !/^\d{1,32}$/.test(String(job.discord_user_id || ''))
-      || !/^\d{1,32}$/.test(String(job.role_id || ''))
+      || !/^\d{17,20}$/.test(String(job.guild_id || ''))
+      || !/^\d{17,20}$/.test(String(job.discord_user_id || ''))
+      || !/^\d{17,20}$/.test(String(job.role_id || ''))
+      || !/^\d{1,32}$/.test(String(job.kick_user_id || ''))
       || !['pending_grant', 'pending_revoke'].includes(job.status)) {
       throw new Error('Worker zwrócił nieprawidłowe zadanie ledgeru ról.');
     }
