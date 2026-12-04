@@ -105,7 +105,7 @@ export function utworzRepozytoriumD1(db) {
           DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
             operation_generation = role_grants.operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
-            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
+            updated_at_ms = excluded.updated_at_ms
         `).bind(teraz, teraz, kanal, guild, role),
         db.prepare(`
           INSERT INTO guild_configs
@@ -402,7 +402,9 @@ export function utworzRepozytoriumD1(db) {
             ) THEN 'grant' ELSE 'revoke' END,
             operation_generation = operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
-            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
+            lease_token = CASE WHEN ? > 0 AND ? = 'retry' THEN lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN ? > 0 AND ? = 'retry' THEN ? ELSE NULL END,
+            updated_at_ms = ?
         WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ?
           AND role_id = (
             SELECT gc.subscriber_role_id FROM guild_configs gc
@@ -523,16 +525,19 @@ export function utworzRepozytoriumD1(db) {
       return Number(wynik.meta?.changes || 0) === 1;
     },
 
-    async zakonczZadanieRoli({ id, generation, leaseToken, status, lastError = null, nextRetryAtMs = 0, teraz = Date.now() }) {
+    async zakonczZadanieRoli({ id, generation, leaseToken, status, lastError = null, nextRetryAtMs = 0, leaseHoldMs = 0, teraz = Date.now() }) {
       const rowId = Number(id);
       const gen = Number(generation);
       const lease = String(leaseToken || '');
       const dozwolone = new Set(['granted', 'revoked', 'retry', 'failed']);
       const now = Number(teraz);
       const retryAt = Number(nextRetryAtMs);
+      const hold = Number(leaseHoldMs);
+      const holdUntil = now + hold;
       if (!Number.isSafeInteger(rowId) || rowId <= 0 || !Number.isSafeInteger(gen) || gen <= 0
         || !/^[A-Za-z0-9_-]{20,200}$/.test(lease) || !dozwolone.has(status)
-        || !Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(retryAt) || retryAt < 0) {
+        || !Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(retryAt) || retryAt < 0
+        || !Number.isSafeInteger(hold) || hold < 0 || hold > 300_000) {
         throw new TypeError('Nieprawidłowe dane zakończenia zadania roli.');
       }
       const errorText = lastError == null ? null : String(lastError)
@@ -540,7 +545,7 @@ export function utworzRepozytoriumD1(db) {
         .replace(/\b(access_token|refresh_token|client_secret|bot_api_secret|authorization)\b\s*[:=]\s*[^,\s]+/gi, '$1=[redacted]')
         .slice(0, 500);
       const warunekLease = `
-        id = ? AND operation_generation = ? AND lease_token = ?
+        id = ? AND operation_generation = ? AND lease_token = ? AND lease_expires_at_ms > ?
         AND ((desired_state = 'grant' AND ? = 'granted')
           OR (desired_state = 'revoke' AND ? = 'revoked')
           OR ? IN ('retry', 'failed'))
@@ -553,8 +558,8 @@ export function utworzRepozytoriumD1(db) {
         WHERE ${warunekLease}
       `).bind(
         `role_grant.${status}`,
-        JSON.stringify({ status, operation_generation: gen, next_retry_at_ms: status === 'retry' ? retryAt : 0, last_error: errorText }),
-        now, rowId, gen, lease, status, status, status,
+        JSON.stringify({ status, operation_generation: gen, next_retry_at_ms: status === 'retry' ? retryAt : 0, lease_hold_ms: status === 'retry' ? hold : 0, last_error: errorText }),
+        now, rowId, gen, lease, now, status, status, status,
       );
       const aktualizacja = db.prepare(`
         UPDATE role_grants
@@ -568,8 +573,8 @@ export function utworzRepozytoriumD1(db) {
         WHERE ${warunekLease}
       `).bind(
         status, status, status, retryAt, errorText,
-        status, now, status, now, now,
-        rowId, gen, lease, status, status, status,
+        status, now, status, now, hold, status, hold, status, holdUntil, now,
+        rowId, gen, lease, now, status, status, status,
       );
       const wyniki = await db.batch([audyt, aktualizacja]);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Zapis wyniku zadania roli (operacja ${i + 1})`));
