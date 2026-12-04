@@ -242,6 +242,16 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
       },
     };
     const repoD1 = utworzRepozytoriumD1(adapterD1);
+    const staleUnlink = await repoD1.odlaczKonto({
+      broadcasterId, discordUserId: discordId, expectedKickUserId: noweId(),
+    });
+    assert.equal(staleUnlink, false, 'Stary unlink nie może skasować nowszego powiązania Kick.');
+    const stillLinked = await zapytaj(
+      'SELECT kick_user_id FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?',
+      [broadcasterId, discordId],
+    );
+    assert.equal(stillLinked.results?.[0]?.kick_user_id, kickId);
+
     const concurrentEventId = `concurrent-${crypto.randomUUID()}`;
     const rownolegle = await Promise.all([
       repoD1.przejmijWebhook({

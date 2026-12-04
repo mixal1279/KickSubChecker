@@ -113,7 +113,7 @@ test('unlink z przestarzałym Kick ID nie usuwa nowego powiązania po relinku', 
   const db = utworzFakeD1({ zmiany: 0 });
   const repo = utworzRepozytoriumD1(db);
   const unlinked = await repo.odlaczKonto({
-    broadcasterId: '12345', discordUserId: '23456', expectedKickUserId: 'stare-kick-id',
+    broadcasterId: '12345', discordUserId: '23456', expectedKickUserId: '999999',
   });
   assert.equal(unlinked, false);
   const batch = db.wywolania[0];
