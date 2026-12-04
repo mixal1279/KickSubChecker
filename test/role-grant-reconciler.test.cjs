@@ -12,7 +12,7 @@ const baseJob = (status) => ({
   role_id: '44556677889900112', status, attempt_count: 1,
 });
 
-function harness({ job = null, initialRoles = [], addError = null, memberError = null, removeError = null } = {}) {
+function harness({ job = null, initialRoles = [], addError = null, memberError = null, removeError = null, config = { guildId: '12345678901234567', roleId: '44556677889900112' } } = {}) {
   const roles = new Set(initialRoles);
   const calls = [];
   let claimed = false;
@@ -64,7 +64,7 @@ function harness({ job = null, initialRoles = [], addError = null, memberError =
     throw new Error(`Unexpected Worker route: ${route}`);
   };
   const reconcile = createRoleGrantReconciler({
-    client, loadConfig: () => ({ guildId: '12345678901234567', roleId: '44556677889900112' }),
+    client, loadConfig: () => config,
     workerRequest,
     manageRolesPermission: 'ManageRoles',
   });
@@ -175,4 +175,27 @@ test('brak członka Discord przy pending_revoke finalizuje usunięcie bez próby
   assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'revoked'));
   assert.equal(h.calls.some(([kind]) => kind === 'remove'), false);
   assert.equal(stats.removed, 1);
+});
+
+
+test('brak lokalnej konfiguracji nie blokuje odebrania roli potwierdzonej w ledgerze', async () => {
+  const h = harness({
+    job: baseJob('pending_revoke'),
+    initialRoles: ['44556677889900112'],
+    config: {},
+  });
+  const stats = await h.reconcile(() => {});
+  assert.equal(h.roles.has('44556677889900112'), false);
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'revoked'));
+  assert.equal(h.calls.some(([kind, route]) => kind === 'worker' && route.startsWith('/api/links?')), false);
+  assert.equal(stats.removed, 1);
+});
+
+test('brak lokalnej konfiguracji nigdy nie pozwala na nowe nadanie roli', async () => {
+  const h = harness({ job: baseJob('pending_grant'), config: {} });
+  const stats = await h.reconcile(() => {});
+  assert.equal(h.roles.has('44556677889900112'), false);
+  assert.equal(h.calls.some(([kind]) => kind === 'add'), false);
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'retry'));
+  assert.equal(stats.added, 0);
 });
