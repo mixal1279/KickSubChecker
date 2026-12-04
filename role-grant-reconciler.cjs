@@ -44,8 +44,9 @@ function createRoleGrantReconciler({
       || !['pending_grant', 'pending_revoke'].includes(job.status)) {
       throw new Error('Worker zwrócił nieprawidłowe zadanie ledgeru ról.');
     }
-    if (job.guild_id !== config.guildId) {
-      await retry(job, new Error('Grant belongs to a different configured Discord guild.'));
+    if (job.guild_id !== config.guildId
+      || (job.status === 'pending_grant' && job.role_id !== config.roleId)) {
+      await retry(job, new Error('Grant does not match the current local Discord guild/role configuration.'));
       stats.errors++;
       return;
     }
