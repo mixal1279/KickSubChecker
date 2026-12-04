@@ -26,10 +26,10 @@ function makeHarness({
     },
   };
   const guild = {
-    roles: { fetch: async () => role },
+    roles: { fetch: async () => roleMissing ? null : role },
     members: {
       fetchMe: async () => ({
-        permissions: { has: () => true },
+        permissions: { has: () => hasManageRoles },
         roles: { highest: { position: 10, name: 'Bot' } },
       }),
       fetch: async () => {
@@ -72,7 +72,7 @@ function makeHarness({
     checkSub,
     manageRolesPermission: 32,
   });
-  return { run, calls, roleSet };
+  return { run, calls, roleSet, tasks: () => taskList };
 }
 
 test('awaria listy powiązań jest raportowana jako awaria Workera, nie Discorda', async () => {
@@ -258,10 +258,13 @@ function makeDurableQueueHarness({
   linkedKickUserId = '98765',
   subscriptionStatus = 'active',
   tasks = null,
+  roleMissing = false,
+  hasManageRoles = true,
+  switchToGrantOnRevoke = false,
 } = {}) {
   const roleSet = new Set(initialRoles);
   const calls = { routes: [], results: [], guilds: [], memberFetches: 0, adds: 0, removes: 0, checks: 0 };
-  const taskList = tasks || [{
+  let taskList = tasks || [{
     id: 11,
     broadcaster_id: '123456789',
     guild_id: '12345678901234567',
@@ -292,6 +295,9 @@ function makeDurableQueueHarness({
         }
         calls.removes++;
         roleSet.delete(role.id);
+        if (switchToGrantOnRevoke && taskList[0]?.desired_state === 'revoke') {
+          taskList[0] = { ...taskList[0], desired_state: 'grant', status: 'pending_grant', operation_generation: taskList[0].operation_generation + 1 };
+        }
       },
     },
   };
@@ -325,6 +331,10 @@ function makeDurableQueueHarness({
     if (route === '/api/role-grants/result') {
       const body = JSON.parse(options.body);
       calls.results.push(body);
+      const current = taskList.find((task) => Number(task.id) === Number(body.id));
+      if (!current || Number(current.operation_generation) !== Number(body.operation_generation)) {
+        throw Object.assign(new Error('stale operation generation'), { status: 409 });
+      }
       return { saved: true };
     }
     if (route.startsWith('/api/link?discord_id=')) {
@@ -435,4 +445,63 @@ test('durable queue processes tasks across multiple guilds sequentially', async 
   assert.equal(stats.checked, 2);
   assert.deepEqual(h.calls.guilds, ['12345678901234567', '42345678901234567']);
   assert.equal(h.calls.results.length, 2);
+});
+
+
+test('stale revoke is reconciled immediately when a newer grant wins during Discord REST', async () => {
+  const h = makeDurableQueueHarness({
+    desiredState: 'revoke',
+    initialRoles: ['32345678901234567'],
+    switchToGrantOnRevoke: true,
+  });
+  const stats = await h.run(() => {});
+  assert.deepEqual(stats, { checked: 2, added: 1, removed: 1, errors: 0 });
+  assert.equal(h.roleSet.has('32345678901234567'), true);
+  assert.equal(h.tasks()[0].desired_state, 'grant');
+  assert.equal(h.tasks()[0].operation_generation, 4);
+  assert.deepEqual(h.calls.results.map((result) => result.status), ['revoked', 'granted']);
+  assert.ok(h.calls.routes.filter((route) => route === '/api/role-grants/reconcile').length >= 3);
+});
+
+test('503 during revoke is retried and never reported as a successful removal', async () => {
+  const h = makeDurableQueueHarness({
+    desiredState: 'revoke',
+    initialRoles: ['32345678901234567'],
+    mutationError: Object.assign(new Error('Discord unavailable'), { status: 503 }),
+  });
+  const stats = await h.run(() => {});
+  assert.equal(stats.errors, 1);
+  assert.equal(h.roleSet.has('32345678901234567'), true);
+  assert.equal(h.calls.results[0].status, 'retry');
+  assert.ok(h.calls.results[0].next_retry_at_ms > Date.now());
+});
+
+test('deleted Discord role is terminally failed instead of retried forever', async () => {
+  const h = makeDurableQueueHarness({ roleMissing: true });
+  const stats = await h.run(() => {});
+  assert.equal(stats.errors, 1);
+  assert.equal(h.calls.results[0].status, 'failed');
+});
+
+test('grant already present in fresh Discord state is idempotent', async () => {
+  const h = makeDurableQueueHarness({ initialRoles: ['32345678901234567'] });
+  const stats = await h.run(() => {});
+  assert.equal(stats.added, 0);
+  assert.equal(h.calls.adds, 0);
+  assert.equal(h.calls.results[0].status, 'granted');
+});
+
+test('new bot process recovers pending work from the Worker queue after restart', async () => {
+  const h = makeDurableQueueHarness({ desiredState: 'revoke', initialRoles: ['32345678901234567'] });
+  const stats = await h.run(() => {});
+  assert.equal(stats.removed, 1);
+  assert.ok(h.calls.routes.some((route) => route.startsWith('/api/role-grants?')));
+});
+
+test('missing Manage Roles permission prevents mutation and records terminal failure', async () => {
+  const h = makeDurableQueueHarness({ hasManageRoles: false });
+  const stats = await h.run(() => {});
+  assert.equal(stats.errors, 1);
+  assert.equal(h.calls.adds, 0);
+  assert.equal(h.calls.results[0].status, 'failed');
 });
