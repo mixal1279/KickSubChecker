@@ -259,10 +259,10 @@ function utworzRoleEnv(db, overrides = {}) {
   const original = env.OAUTH_TOKENS.getByName;
   env.OAUTH_TOKENS.getByName = (name) => {
     if (name === 'cutover-registry') {
-      return { async pobierzGlobalnyStanCutoveru() { return { backend: 'd1', broadcaster_id: '123456789' }; } };
+      return { async pobierzGlobalnyStanCutoveru() { return { backend: 'd1', broadcaster_id: '123456789' }; }, async oznaczGlobalnyCutoverD1() { return true; } };
     }
     if (name.startsWith('cutover-')) {
-      return { async pobierzStanCutoveru() { return 'd1'; } };
+      return { async pobierzStanCutoveru() { return 'd1'; }, async oznaczCutoverD1() { return true; } };
     }
     if (name.startsWith('rate-limit-')) {
       return { async consumujLimitZadania() { return { allowed: true, retryAfterMs: 0 }; } };
