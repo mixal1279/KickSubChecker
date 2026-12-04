@@ -130,10 +130,10 @@ test('wygasłe granty są odbierane tylko przy znanym źródle i braku jakiejkol
   assert.equal(await repo.zaplanujOdebraniaWygaslychGrantow({ broadcasterId: '12345' }), 2);
   const sql = db.wywolania[0].sql;
   assert.match(sql, /status = 'active'/);
-  assert.match(sql, /SELECT 1 FROM subscriptions known/);
-  assert.match(sql, /SELECT 1 FROM subscriptions active/);
-  assert.match(sql, /NOT EXISTS/);
-  assert.match(sql, /active\.expires_at_ms > \?/);
+  assert.match(sql, /SELECT 1 FROM subscriptions current_sub/);
+  assert.match(sql, /current_sub\.expires_at_ms <= \?/);
+  assert.match(sql, /latest\.subscriber_key/);
+  assert.match(sql, /ORDER BY latest\.expires_at_ms DESC, latest\.subscriber_key DESC/);
   assert.doesNotMatch(sql, /legacy_unknown/);
 });
 
@@ -161,7 +161,8 @@ test('zatwierdzenie nadania jest fenced i ponownie sprawdza aktualny link oraz s
   const sql = db.wywolania[0].sql;
   assert.match(sql, /WHEN EXISTS \([\s\S]*FROM account_links/);
   assert.match(sql, /THEN 'active' ELSE 'pending_revoke'/);
-  assert.match(sql, /FROM subscriptions/);
+  assert.match(sql, /FROM subscriptions current_sub/);
+  assert.match(sql, /latest\.subscriber_key/);
   assert.match(sql, /FROM guild_configs g/);
   assert.match(sql, /subscriber_role_id = role_grants\.role_id/);
   assert.match(sql, /lease_token = \? AND lease_expires_at_ms > \?/);
