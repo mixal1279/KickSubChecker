@@ -117,6 +117,23 @@ test('brak rekordu subskrypcji zwraca unknown, a nie inactive', async () => {
   assert.deepEqual(status, { status: 'unknown', subscribed: null, expires_at_ms: null });
 });
 
+test('sam nick Kick nigdy nie potwierdza subskrypcji ani nie wykonuje zapytania do D1', async () => {
+  const db = utworzFakeD1({
+    pierwszy: {
+      kick_username: 'Nick',
+      expires_at_ms: Date.now() + 60_000,
+      source: 'channel.subscription.new',
+    },
+  });
+  const repo = utworzRepozytoriumD1(db);
+  const status = await repo.sprawdzSubskrypcje({
+    broadcasterId: '12345',
+    kickUsername: 'Nick',
+  });
+  assert.deepEqual(status, { status: 'unknown', subscribed: null, expires_at_ms: null });
+  assert.equal(db.wywolania.length, 0);
+});
+
 test('legacy_unknown i nieznane źródło nigdy nie potwierdzają statusu subskrypcji', async () => {
   for (const source of ['legacy_unknown', null, 'unrecognized-source']) {
     const db = utworzFakeD1({
