@@ -74,7 +74,7 @@ async function zastosujMigracjeGrantLedger() {
   const sql = await readFile(new URL('../migrations/0009_role_grants.sql', import.meta.url), 'utf8');
   const polecenia = sql.split(';')
     .map((statement) => statement.trim())
-    .filter((statement) => /^(?:--[^\\n]*\\n\\s*)*(?:CREATE TABLE|CREATE UNIQUE INDEX|CREATE INDEX)/i.test(statement))
+    .filter((statement) => /\bCREATE\s+(?:TABLE|UNIQUE\s+INDEX|INDEX)\b/i.test(statement))
     .map((statement) => ({ sql: statement }));
   assert.equal(polecenia.length, 5, 'Migracja 0009 musi zawierać tabelę i cztery indeksy.');
   await batchuj(polecenia);
