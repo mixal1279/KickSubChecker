@@ -176,8 +176,15 @@ function createRoleGrantReconciler({
         return stats;
       }
       const guild = await client.guilds.fetch(config.guildId);
-      const role = await guild.roles.fetch(config.roleId);
-      if (!role) throw new Error('Skonfigurowana rola Discord nie istnieje.');
+      let configuredRole = null;
+      try {
+        configuredRole = await guild.roles.fetch(config.roleId);
+      } catch (error) {
+        if (!isUnknownRole(error)) throw error;
+      }
+      if (!configuredRole) {
+        logFn('Skonfigurowana rola nie istnieje; pomijam nowe granty, ale nadal rozliczam oczekujące odebrania.');
+      }
 
       // Reconcile desired grants only from Worker-verified D1 identity and subscription data.
       let cursor = null;
@@ -200,11 +207,13 @@ function createRoleGrantReconciler({
           stats.checked++;
           // Worker checks the authoritative D1 link, subscription source and expiry.
           // Calling ensure for every link is one request per user and never grants on unknown/inactive data.
-          await workerRequest('/api/role-grants/ensure', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ discord_id: discordId, kick_user_id: kickId }),
-          });
+          if (configuredRole) {
+            await workerRequest('/api/role-grants/ensure', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ discord_id: discordId, kick_user_id: kickId }),
+            });
+          }
         }
         cursor = page.next_cursor || null;
         pageCount++;
