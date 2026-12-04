@@ -207,7 +207,7 @@ function createRoleGrantReconciler({
           for (const link of page.links) {
             const discordId = String(link.discord_id || '');
             const kickId = String(link.kick_user_id || '');
-            if (!/^\\d{17,20}$/.test(discordId) || !/^\\d{1,32}$/.test(kickId)) {
+            if (!/^\d{17,20}$/.test(discordId) || !/^\d{1,32}$/.test(kickId)) {
               stats.errors++;
               continue;
             }
