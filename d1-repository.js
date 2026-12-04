@@ -258,7 +258,7 @@ export function utworzRepozytoriumD1(db) {
         `).bind(teraz, kanal, discord),
         db.prepare('DELETE FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?').bind(kanal, discord),
         przygotujAudyt(db, {
-          broadcasterId: kanal, actorType: actorId ? 'admin' : 'discord_user',
+          broadcasterId: kanal, actorType: actorId && actorId !== discord ? 'admin' : 'discord_user',
           actorId: actorId || discord, action: 'account.unlinked',
           targetType: 'discord_user', targetId: discord,
         }),
