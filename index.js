@@ -1432,7 +1432,7 @@ async function handleApi(request, env) {
       || typeof body.discord_id !== 'string' || !/^\d{17,20}$/.test(body.discord_id)) {
       return json({ error: 'invalid_request_body' }, 400);
     }
-    const rateLimit = await sprawdzLimitZadan(env, \`discord:\${body.discord_id}\`, 'unlink-account', 3, 10 * 60_000);
+    const rateLimit = await sprawdzLimitZadan(env, 'discord:' + body.discord_id, 'unlink-account', 3, 10 * 60_000);
     if (!rateLimit.allowed) {
       return json({ error: rateLimit.unavailable ? 'rate_limit_unavailable' : 'rate_limited' },
         rateLimit.unavailable ? 503 : 429, { 'Retry-After': String(rateLimit.retryAfterSeconds) });
