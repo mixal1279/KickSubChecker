@@ -1471,7 +1471,7 @@ async function handleApi(request, env) {
     try { body = JSON.parse(raw); } catch { return json({ error: 'invalid_json' }, 400); }
     if (!body || typeof body !== 'object' || Array.isArray(body)
       || Object.keys(body).some((key) => !['lease_token', 'action', 'reason', 'retry_after_ms'].includes(key))
-      || !/^[0-9a-f-]{36}$/i.test(String(body.lease_token || ''))
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(body.lease_token || ''))
       || !['granted', 'revoked', 'blocked', 'retry'].includes(body.action)
       || (body.reason !== undefined && (typeof body.reason !== 'string' || body.reason.length > 500))
       || (body.retry_after_ms !== undefined && (!Number.isSafeInteger(body.retry_after_ms)
@@ -1556,7 +1556,7 @@ async function handleApi(request, env) {
     }
     const dryRun = parametryDryRun[0] !== 'false';
     const preflightId = url.searchParams.get('preflight_id');
-    if (preflightId !== null && !/^[0-9a-f-]{36}$/i.test(preflightId)) {
+    if (preflightId !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(preflightId)) {
       return json({ error: 'invalid_preflight_id' }, 400);
     }
     const legacyPagination = ['links_cursor', 'subscriptions_cursor', 'links_done', 'subscriptions_done'];
