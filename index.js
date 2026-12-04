@@ -1469,7 +1469,7 @@ async function handleApi(request, env) {
     if (rawBody === null) return json({ error: 'payload_too_large' }, 413);
     let body;
     try { body = JSON.parse(rawBody); } catch { return json({ error: 'invalid_json' }, 400); }
-    const allowed = new Set(['id', 'operation_generation', 'lease_token', 'status', 'last_error', 'next_retry_at_ms']);
+    const allowed = new Set(['id', 'operation_generation', 'lease_token', 'status', 'last_error', 'next_retry_at_ms', 'lease_hold_ms']);
     if (!body || typeof body !== 'object' || Array.isArray(body)
       || Object.keys(body).some((key) => !allowed.has(key))
       || !Number.isSafeInteger(body.id) || body.id <= 0
@@ -1477,7 +1477,8 @@ async function handleApi(request, env) {
       || typeof body.lease_token !== 'string' || !/^[A-Za-z0-9_-]{20,200}$/.test(body.lease_token)
       || !['granted', 'revoked', 'retry', 'failed'].includes(body.status)
       || (body.last_error != null && (typeof body.last_error !== 'string' || body.last_error.length > 500))
-      || (body.next_retry_at_ms != null && (!Number.isSafeInteger(body.next_retry_at_ms) || body.next_retry_at_ms < 0))) {
+      || (body.next_retry_at_ms != null && (!Number.isSafeInteger(body.next_retry_at_ms) || body.next_retry_at_ms < 0))
+      || (body.lease_hold_ms != null && (!Number.isSafeInteger(body.lease_hold_ms) || body.lease_hold_ms < 0 || body.lease_hold_ms > 300_000))) {
       return json({ error: 'invalid_request_body' }, 400);
     }
     const repo = repozytorium(env);
@@ -1486,6 +1487,7 @@ async function handleApi(request, env) {
       id: body.id, generation: body.operation_generation, leaseToken: body.lease_token,
       status: body.status, lastError: body.last_error || null,
       nextRetryAtMs: body.next_retry_at_ms || 0,
+      leaseHoldMs: body.lease_hold_ms || 0,
     });
     return json(saved ? { saved: true } : { saved: false }, saved ? 200 : 409);
   }
