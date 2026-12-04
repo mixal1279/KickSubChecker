@@ -189,6 +189,19 @@ test('uzgadnianie tworzy intencję revoke dla braku aktywnej subskrypcji i nie u
   assert.deepEqual(db.wywolania[0].args, [2_000_000, 2_000_000, 2_000_000, 2_000_000, '12345']);
 });
 
+test('wake po ponownym dołączeniu wznowi grant dla aktualnego członka i serwera', async () => {
+  const db = utworzFakeD1({ zmiany: 2 });
+  const repo = utworzRepozytoriumD1(db);
+  const woken = await repo.obudzZadaniaRoli({
+    broadcasterId: '12345', guildId: '23456', discordUserId: '34567', teraz: 9000,
+  });
+  assert.equal(woken, 2);
+  assert.match(db.wywolania[0].sql, /desired_state = 'grant'/);
+  assert.match(db.wywolania[0].sql, /status IN \\('granted', 'retry'\\)/);
+  assert.match(db.wywolania[0].sql, /operation_generation = operation_generation \+ 1/);
+  assert.deepEqual(db.wywolania[0].args, [9000, '12345', '23456', '34567']);
+});
+
 test('pobieranie kolejki ról filtruje due work, wygasłe lease i używa keyset', async () => {
   const db = utworzFakeD1({ wiersze: [{ id: 8, desired_state: 'revoke' }] });
   const repo = utworzRepozytoriumD1(db);

@@ -357,3 +357,29 @@ test('unlink endpoint refuses malformed and unauthorized targets', async () => {
   assert.equal(unauthorized.status, 401);
   assert.equal(db.calls.length, 0);
 });
+
+
+test('rejoin wake endpoint resets only grant intents for the supplied guild and member', async () => {
+  const db = utworzFakeRoleDb({ changes: 1 });
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants/wake', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ guild_id: '12345678901234567', discord_id: '22345678901234567' }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { woken: 1 });
+  assert.match(db.calls[0].sql, /desired_state = 'grant'/);
+  assert.match(db.calls[0].sql, /guild_id = \\?/);
+});
+
+test('rejoin wake endpoint rejects extra client-controlled fields', async () => {
+  const db = utworzFakeRoleDb();
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants/wake', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ guild_id: '12345678901234567', discord_id: '22345678901234567', kick_user_id: '99999' }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'invalid_request_body' });
+  assert.equal(db.calls.length, 0);
+});
