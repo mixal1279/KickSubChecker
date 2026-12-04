@@ -285,7 +285,11 @@ export function utworzRepozytoriumD1(db) {
             LIMIT 1
           `).bind(kanal, nick);
       const rekord = await zapytanie.first();
-      if (!rekord || !Number.isSafeInteger(Number(rekord.expires_at_ms))) {
+      // Rekord legacy_unknown nie ma wiarygodnego pochodzenia. Sama data
+      // wygaśnięcia nie może być podstawą do nadania ani odebrania roli.
+      // Nieznane/null źródło również traktujemy zachowawczo (fail-closed).
+      if (!rekord || !Number.isSafeInteger(Number(rekord.expires_at_ms))
+        || !SOURCE_TYPES.has(rekord.source)) {
         return { status: 'unknown', subscribed: null, expires_at_ms: null };
       }
       const active = Number(rekord.expires_at_ms) > Date.now();
