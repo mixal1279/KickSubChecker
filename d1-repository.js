@@ -89,16 +89,69 @@ export function utworzRepozytoriumD1(db) {
       const role = wymagajId(roleId, 'ID roli Discord');
       const actor = actorId == null ? null : wymagajId(actorId, 'ID administratora');
       const teraz = Date.now();
-      const wynik = await db.prepare(`
-        INSERT INTO guild_configs
-          (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(broadcaster_id, guild_id) DO UPDATE SET
-          subscriber_role_id = excluded.subscriber_role_id,
-          configured_by_discord_id = excluded.configured_by_discord_id,
-          updated_at_ms = excluded.updated_at_ms
-      `).bind(kanal, guild, role, actor, teraz, teraz).run();
-      sprawdzWynik(wynik, 'Zapis konfiguracji roli');
+      const wynik = await db.batch([
+        // Zachowaj poprzednią rolę jako osobne zadania revoke przed zmianą konfiguracji.
+        db.prepare(`
+          INSERT INTO role_grants
+            (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+             status, desired_state, operation_generation, attempt_count, next_retry_at_ms,
+             created_at_ms, updated_at_ms)
+          SELECT al.broadcaster_id, gc.guild_id, al.discord_user_id, al.kick_user_id,
+                 gc.subscriber_role_id, 'pending_revoke', 'revoke', 1, 0, 0, ?, ?
+          FROM account_links al
+          JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
+          WHERE al.broadcaster_id = ? AND gc.guild_id = ? AND gc.subscriber_role_id <> ?
+          ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
+          DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
+            operation_generation = role_grants.operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
+        `).bind(teraz, teraz, kanal, guild, role),
+        db.prepare(`
+          INSERT INTO guild_configs
+            (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(broadcaster_id, guild_id) DO UPDATE SET
+            subscriber_role_id = excluded.subscriber_role_id,
+            configured_by_discord_id = excluded.configured_by_discord_id,
+            updated_at_ms = excluded.updated_at_ms
+        `).bind(kanal, guild, role, actor, teraz, teraz),
+        // Nowa rola dostaje grant wyłącznie przy potwierdzonej aktywnej subskrypcji.
+        db.prepare(`
+          INSERT INTO role_grants
+            (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+             status, desired_state, operation_generation, attempt_count, next_retry_at_ms,
+             created_at_ms, updated_at_ms)
+          SELECT al.broadcaster_id, gc.guild_id, al.discord_user_id, al.kick_user_id,
+                 gc.subscriber_role_id, 'pending_grant', 'grant', 1, 0, 0, ?, ?
+          FROM account_links al
+          JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
+          WHERE al.broadcaster_id = ? AND gc.guild_id = ?
+            AND EXISTS (
+              SELECT 1 FROM subscriptions sub
+              WHERE sub.broadcaster_id = al.broadcaster_id
+                AND sub.kick_user_id = al.kick_user_id
+                AND sub.expires_at_ms > ?
+                AND sub.source IN (
+                  'channel.subscription.new', 'channel.subscription.renewal',
+                  'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+                )
+            )
+          ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
+          DO UPDATE SET status = 'pending_grant', desired_state = 'grant',
+            operation_generation = role_grants.operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
+          WHERE role_grants.desired_state IS NOT excluded.desired_state
+        `).bind(teraz, teraz, kanal, guild, teraz),
+        przygotujAudyt(db, {
+          broadcasterId: kanal, actorType: actor ? 'admin' : 'system',
+          actorId: actor, action: 'guild.role_configured',
+          targetType: 'guild', targetId: guild,
+          metadata: { subscriber_role_id: role },
+        }),
+      ]);
+      wynik.forEach((element, i) => sprawdzWynik(element, `Zapis konfiguracji roli (operacja ${i + 1})`));
     },
 
     async pobierzRole({ broadcasterId, guildId }) {
@@ -288,6 +341,15 @@ export function utworzRepozytoriumD1(db) {
         FROM account_links al
         JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
         WHERE al.broadcaster_id = ?
+          AND EXISTS (
+            SELECT 1 FROM subscriptions sub
+            WHERE sub.broadcaster_id = al.broadcaster_id
+              AND sub.kick_user_id = al.kick_user_id
+              AND sub.source IN (
+                'channel.subscription.new', 'channel.subscription.renewal',
+                'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+              )
+          )
         ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
         DO UPDATE SET
           status = CASE WHEN excluded.desired_state = 'grant' THEN 'pending_grant' ELSE 'pending_revoke' END,
