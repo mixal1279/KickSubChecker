@@ -543,6 +543,23 @@ test('import migracyjny normalizuje legacy source do wartości zgodnych z CHECK 
   }
 });
 
+test('brakujące i nieznane legacy source pozostaje jawnie legacy_unknown', async () => {
+  for (const source of [undefined, null, '', 'unexpected-source']) {
+    const db = utworzFakeD1({ pierwszy: { imported: 1 } });
+    const repo = utworzRepozytoriumD1(db);
+    await repo.importujSubskrypcjeMigracja({
+      broadcasterId: '12345',
+      sourceKey: 'sub:testuser',
+      kickUserId: '34567',
+      kickUsername: 'TestUser',
+      expiresAtMs: Date.now() + 60_000,
+      source,
+      leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    });
+    assert.equal(db.wywolania[0].polecenia[0].args[7], 'legacy_unknown');
+  }
+});
+
 test('import migracyjny odrzuca klucz spoza właściwego prefiksu przed SQL', async () => {
   const db = utworzFakeD1();
   const repo = utworzRepozytoriumD1(db);
