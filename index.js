@@ -1724,7 +1724,7 @@ async function handleApi(request, env) {
               const nowa = await repo.importujSubskrypcjeMigracja({
                 broadcasterId: owner.user_id, sourceKey: key.name,
                 kickUserId: kickId, kickUsername: username, expiresAtMs: expiry,
-                source: ['channel.subscription.new', 'channel.subscription.renewal', 'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'].includes(record.source) ? record.source : 'admin',
+                source: ['channel.subscription.new', 'channel.subscription.renewal', 'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'].includes(record.source) ? record.source : 'legacy_unknown',
                 leaseToken,
               });
               if (nowa) raport.subscriptions_imported++;
