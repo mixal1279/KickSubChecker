@@ -55,7 +55,7 @@ Tabela nie przechowuje tokenów OAuth, sekretów ani nicków jako identyfikatora
 4. Przed grantem sprawdza aktualny link Discord–Kick po stabilnym Kick User ID oraz wiarygodny status subskrypcji.
 5. Wykonuje mutację tylko wtedy, gdy świeży stan Discord wymaga zmiany.
 6. Po mutacji ponownie pobiera członka, sprawdza stan roli i wykonuje targeted reconcile.
-7. Worker zapisuje wynik tylko wtedy, gdy generacja i lease nadal należą do tego zadania. Stare zadanie dostaje 409 i nie może zatwierdzić nowszego stanu.
+7. Worker zapisuje wynik tylko wtedy, gdy generacja i lease nadal należą do tego zadania. W tym samym batchu D1 powstaje wpis audit_log: role_grant.granted, role_grant.revoked, role_grant.retry albo role_grant.failed. Warunek audytu jest fenced tym samym tokenem i generacją, więc spóźniona odpowiedź nie tworzy fałszywego wpisu. Stare zadanie dostaje 409 i nie może zatwierdzić nowszego stanu.
 8. guildMemberAdd budzi granty dla ponownie dołączającego użytkownika; nie odtwarza revoke dla starych tożsamości Kick.
 
 ## Runbook awarii Discord API
