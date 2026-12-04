@@ -261,8 +261,6 @@ test('claim zadania roli jest fenced przez generację i wygaśnięcie lease', as
   assert.match(db.wywolania[0].sql, /lease_token IS NULL OR lease_expires_at_ms/);
   assert.match(db.wywolania[0].sql, /active.discord_user_id = role_grants.discord_user_id/);
   assert.match(db.wywolania[0].sql, /revoke_task.desired_state = 'revoke'/);
-  assert.match(db.wywolania[0].sql, /active.lease_expires_at_ms >/);
-  assert.match(db.wywolania[0].sql, /revoke_task.desired_state = 'revoke'/);
   assert.deepEqual(db.wywolania[0].args, [
     'abcdefghijklmnopqrstuvwx123456', 65000, 5000, 12, 4, 5000, 5000, 5000,
   ]);

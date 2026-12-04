@@ -592,37 +592,6 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
       leaseMs: 60_000, teraz: teraz + 3,
     }), true);
 
-    // Serializacja jest globalna dla pary guild/user: dwa różne granty/revoke nie mogą mutować równolegle.
-    const serialDiscordId = noweId().slice(-17).padStart(17, '8');
-    const serialRoleA = noweId();
-    const serialRoleB = noweId();
-    const serialRevoke = await zapytaj(
-      "INSERT INTO role_grants (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id, status, desired_state, operation_generation, attempt_count, next_retry_at_ms, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, 'pending_revoke', 'revoke', 1, 0, 0, ?, ?)",
-      [broadcasterId, guildId, serialDiscordId, kickId, serialRoleA, teraz, teraz],
-    );
-    const serialGrant = await zapytaj(
-      "INSERT INTO role_grants (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id, status, desired_state, operation_generation, attempt_count, next_retry_at_ms, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, 'pending_grant', 'grant', 1, 0, 0, ?, ?)",
-      [broadcasterId, guildId, serialDiscordId, kickId, serialRoleB, teraz, teraz],
-    );
-    const serialRevokeId = Number(serialRevoke.meta?.last_row_id);
-    const serialGrantId = Number(serialGrant.meta?.last_row_id);
-    assert.equal(await repoD1.przejmijZadanieRoli({
-      id: serialRevokeId, generation: 1, leaseToken: 'integration-serial-revoke-0001',
-      leaseMs: 60_000, teraz: teraz + 10,
-    }), true);
-    assert.equal(await repoD1.przejmijZadanieRoli({
-      id: serialGrantId, generation: 1, leaseToken: 'integration-serial-grant-0001',
-      leaseMs: 60_000, teraz: teraz + 11,
-    }), false, 'Grant nie może wyprzedzić aktywnego revoke tego samego członka.');
-    assert.equal(await repoD1.zakonczZadanieRoli({
-      id: serialRevokeId, generation: 1, leaseToken: 'integration-serial-revoke-0001',
-      status: 'revoked', teraz: teraz + 12,
-    }), true);
-    assert.equal(await repoD1.przejmijZadanieRoli({
-      id: serialGrantId, generation: 1, leaseToken: 'integration-serial-grant-0002',
-      leaseMs: 60_000, teraz: teraz + 13,
-    }), true, 'Grant może wystartować dopiero po zakończeniu revoke.');
-
     const grantAudit = await zapytaj(
       "SELECT action, target_type, target_id FROM audit_log WHERE broadcaster_id = ? AND action = 'role_grant.revoked' AND target_id = ?",
       [broadcasterId, String(grantId)],

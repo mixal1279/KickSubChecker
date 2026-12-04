@@ -379,6 +379,27 @@ test('durable grant rejects unknown subscription status even if subscribed is tr
   assert.match(h.calls.results[0].last_error, /wiarygodnego statusu active/);
 });
 
+test('durable grant compensates when subscription becomes unknown after the role mutation', async () => {
+  const h = makeDurableQueueHarness({
+    subscriptionStatus: 'active',
+    subscriptionSubscribed: true,
+  });
+  let checks = 0;
+  h.dependencies.checkSub = async () => {
+    checks += 1;
+    return checks === 1
+      ? { status: 'active', subscribed: true }
+      : { status: 'unknown', subscribed: true };
+  };
+  const stats = await h.run(() => {});
+  assert.equal(checks, 2);
+  assert.equal(h.calls.adds, 1);
+  assert.equal(h.calls.removes, 1);
+  assert.equal(h.roleSet.has('32345678901234567'), false);
+  assert.equal(h.calls.results[0].status, 'retry');
+  assert.match(h.calls.results[0].last_error, /Stan konta zmienił się podczas nadawania/);
+});
+
 test('durable revoke processes orphaned role without requiring a current account link', async () => {
   const h = makeDurableQueueHarness({ desiredState: 'revoke', initialRoles: ['32345678901234567'] });
   const stats = await h.run(() => {});

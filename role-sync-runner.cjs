@@ -242,7 +242,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           const linked = await workerRequest(`/api/link?discord_id=${encodeURIComponent(String(task.discord_user_id))}`);
           const stillLinked = String(linked?.kick_user_id || '') === String(task.kick_user_id);
           const sub = stillLinked ? await checkSub(String(linked.username || ''), String(task.kick_user_id)) : null;
-          if (!stillLinked || (sub?.status !== 'active' && sub?.subscribed !== true)) {
+          if (!stillLinked || sub?.status !== 'active') {
             // Nie zostawiamy roli po wykryciu zmiany tożsamości/statusu po mutacji.
             await member.roles.remove(role, 'Reconcile: konto/subskrypcja zmieniły się podczas nadawania');
             const verified = await guild.members.fetch({ user: String(task.discord_user_id), force: true });
