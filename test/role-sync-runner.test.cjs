@@ -124,16 +124,16 @@ test('legacy runner nigdy nie usuwa istniejącej roli przy inactive bez potwierd
   assert.ok(messages.some((message) => message.includes('trwały ledger ról nie jest jeszcze podłączony')));
 });
 
-test('błąd 403 mutacji roli jest raportowany jako Discord, nie Worker', async () => {
+test('legacy runner nie wywołuje mutacji, nawet gdy Discord zwróciłby błąd uprawnień', async () => {
   const h = makeHarness({
     mutationFailure: Object.assign(new Error('Missing Permissions'), { status: 403 }),
   });
   const messages = [];
   const stats = await h.run((message) => messages.push(message));
-  assert.equal(stats.errors, 1);
-  assert.equal(stats.added, 0);
-  assert.ok(messages.some((message) => message.includes('Discord API jest niedostępne')));
-  assert.equal(messages.some((message) => message.includes('Cloudflare Worker jest niedostępny')), false);
+  assert.deepEqual(stats, { checked: 1, added: 0, removed: 0, errors: 0 });
+  assert.equal(h.calls.adds, 0);
+  assert.equal(h.calls.removes, 0);
+  assert.equal(messages.some((message) => message.includes('Discord API jest niedostępne')), false);
 });
 
 test('orkiestracja nie odbiera roli przy nieznanym statusie', async () => {
@@ -170,7 +170,7 @@ test('legacy runner nie polega na snapshotach kont do zarządzania nieśledzoną
   });
   const stats = await h.run(() => {});
   assert.equal(stats.added, 0);
-  assert.equal(h.calls.checks, 2);
+  assert.equal(h.calls.checks, 1);
   assert.equal(h.calls.adds, 0);
   assert.equal(h.roleSet.has('subscriber-role'), false);
 });
