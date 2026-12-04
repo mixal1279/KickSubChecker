@@ -404,7 +404,27 @@ export function utworzRepozytoriumD1(db) {
           AND status IN ('pending_grant', 'pending_revoke', 'retry')
           AND next_retry_at_ms <= ?
           AND (lease_token IS NULL OR lease_expires_at_ms <= ?)
-      `).bind(lease, now + duration, now, rowId, gen, now, now).run();
+          -- One active mutation per Discord member and guild, across all Kick identities/roles.
+          AND NOT EXISTS (
+            SELECT 1 FROM role_grants active
+            WHERE active.guild_id = role_grants.guild_id
+              AND active.discord_user_id = role_grants.discord_user_id
+              AND active.id <> role_grants.id
+              AND active.lease_token IS NOT NULL
+              AND active.lease_expires_at_ms > ?
+          )
+          -- Never let a grant overtake a pending revoke for the same member.
+          AND (
+            role_grants.desired_state = 'revoke'
+            OR NOT EXISTS (
+              SELECT 1 FROM role_grants revoke_task
+              WHERE revoke_task.guild_id = role_grants.guild_id
+                AND revoke_task.discord_user_id = role_grants.discord_user_id
+                AND revoke_task.desired_state = 'revoke'
+                AND revoke_task.status IN ('pending_revoke', 'retry')
+            )
+          )
+      `).bind(lease, now + duration, now, rowId, gen, now, now, now).run();
       sprawdzWynik(wynik, 'Przejęcie zadania roli');
       return Number(wynik.meta?.changes || 0) === 1;
     },
