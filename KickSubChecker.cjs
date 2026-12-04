@@ -198,7 +198,7 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
         await interaction.reply({ content: 'Bot jest już przypisany do innego serwera Discord.', ephemeral: true }); return;
       }
       saveConfig({ ...obecna, guildId: interaction.guildId, roleId: role.id });
-      await interaction.reply({ content: `Rola **${role.name}** została ustawiona. Synchronizacja odbywa się co 10 minut.`, ephemeral: true });
+      await interaction.reply({ content: `Rola **${role.name}** została zapisana. Automatyczne zmiany ról są tymczasowo wstrzymane do czasu wdrożenia trwałego ledgeru.`, ephemeral: true });
     } else if (interaction.commandName === 'sprawdz-teraz') {
       if (!interaction.inGuild() || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageRoles)) {
         await interaction.reply({ content: 'Ta komenda wymaga uprawnienia Zarządzanie rolami.', ephemeral: true }); return;
