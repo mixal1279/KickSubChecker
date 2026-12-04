@@ -89,16 +89,47 @@ export function utworzRepozytoriumD1(db) {
       const role = wymagajId(roleId, 'ID roli Discord');
       const actor = actorId == null ? null : wymagajId(actorId, 'ID administratora');
       const teraz = Date.now();
+      const wyniki = await db.batch([
+        // Zmiana skonfigurowanej roli odbiera wyłącznie role wcześniej potwierdzone
+        // jako nadane przez bota. Niejednoznaczne pending_grant nie daje prawa do remove.
+        db.prepare(`
+          UPDATE role_grants
+          SET status = 'pending_revoke', updated_at_ms = ?, next_attempt_at_ms = 0,
+              lease_token = NULL, lease_expires_at_ms = NULL
+          WHERE broadcaster_id = ? AND guild_id = ? AND role_id <> ? AND status = 'active'
+        `).bind(teraz, kanal, guild, role),
+        db.prepare(`
+          UPDATE role_grants
+          SET status = 'blocked', updated_at_ms = ?, lease_token = NULL,
+              lease_expires_at_ms = NULL,
+              last_error = 'Role configuration changed before grant ownership was confirmed'
+          WHERE broadcaster_id = ? AND guild_id = ? AND role_id <> ? AND status = 'pending_grant'
+        `).bind(teraz, kanal, guild, role),
+        db.prepare(`
+          INSERT INTO guild_configs
+            (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(broadcaster_id, guild_id) DO UPDATE SET
+            subscriber_role_id = excluded.subscriber_role_id,
+            configured_by_discord_id = excluded.configured_by_discord_id,
+            updated_at_ms = excluded.updated_at_ms
+        `).bind(kanal, guild, role, actor, teraz, teraz),
+      ]);
+      wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Zapis konfiguracji roli (operacja ${i + 1})`));
+    },
+
+    async pobierzKonfiguracjeRoli({ broadcasterId }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const wynik = await db.prepare(`
-        INSERT INTO guild_configs
-          (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(broadcaster_id, guild_id) DO UPDATE SET
-          subscriber_role_id = excluded.subscriber_role_id,
-          configured_by_discord_id = excluded.configured_by_discord_id,
-          updated_at_ms = excluded.updated_at_ms
-      `).bind(kanal, guild, role, actor, teraz, teraz).run();
-      sprawdzWynik(wynik, 'Zapis konfiguracji roli');
+        SELECT guild_id, subscriber_role_id
+        FROM guild_configs
+        WHERE broadcaster_id = ?
+        ORDER BY guild_id
+        LIMIT 2
+      `).bind(kanal).all();
+      const konfiguracje = wynik?.results || [];
+      if (konfiguracje.length !== 1) return null;
+      return konfiguracje[0];
     },
 
     async pobierzRole({ broadcasterId, guildId }) {
