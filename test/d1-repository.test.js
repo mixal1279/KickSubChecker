@@ -76,8 +76,8 @@ test('łączenie kont jest wykonywane w jednej paczce D1', async () => {
   assert.match(paczka.polecenia[2].sql, /UPDATE subscriptions/);
   assert.match(paczka.polecenia[2].sql, /EXISTS \(\s*SELECT 1 FROM account_links/);
   assert.match(paczka.polecenia[2].sql, /COUNT\(DISTINCT kick_user_id\)/);
-  assert.match(paczka.polecenia[3].sql, /SET kick_username = \\?, updated_at_ms = \\?/);
-  assert.match(paczka.polecenia[3].sql, /WHERE broadcaster_id = \\? AND kick_user_id = \\?/);
+  assert.ok(paczka.polecenia[3].sql.includes('SET kick_username = ?, updated_at_ms = ?'));
+  assert.ok(paczka.polecenia[3].sql.includes('WHERE broadcaster_id = ? AND kick_user_id = ?'));
   assert.deepEqual(paczka.polecenia[3].args.slice(0, 1), ['PrzykladowyNick']);
   assert.match(paczka.polecenia[4].sql, /INSERT INTO audit_log/);
 });
