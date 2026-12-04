@@ -12,9 +12,9 @@ Poniższe odczyty wykonano bez ujawniania sekretów:
 - Produkcyjne bindingi Workera: `SUBS_KV`, `BOT_API_SECRET`, `KICK_CLIENT_ID`, `KICK_CLIENT_SECRET`, `REDIRECT_URI`. `redact_query_string=true` jest aktywne.
 - Bot Fight Mode w strefie `kicksubchecker.pl` jest wyłączony; lista reguł User-Agent i własnych reguł firewall jest pusta. Nie znaleziono aktywnego własnego rulesetu fazy `http_request_firewall_custom`.
 - Produkcyjny KV zawiera 69 kanonicznych rekordów subskrypcji i 58 indeksów pomocniczych po Kick User ID (łącznie 127 kluczy `sub:`), 1 rekord kanonicznego powiązania Discord, 1 zgodny indeks Kick po nicku oraz rekordy stanu OAuth. Wartości tokenów nie były odczytywane.
-- Odczytowa kontrola struktury wykazała 69/69 poprawnych rekordów subskrypcji i 1/1 poprawne powiązanie. W chwili audytu 60 subskrypcji było aktywnych, 9 wygasłych; 7 rekordów nie ma pola `source` i migrator przypisze im `admin`. Jeden Kick User ID występuje w dwóch rekordach nicków z różnymi terminami — migrator D1 scala je pod stabilnym ID i zachowuje najpóźniejszy termin. Spośród 68 unikalnych ID subskrybentów 58 indeksów pomocniczych jest zgodnych, 10 brakuje; nie znaleziono osieroconych ani niezgodnych indeksów. Migracja opiera się na rekordach kanonicznych `sub:<username>`, więc brakujące indeksy pomocnicze nie są pomijane. To kontrola strukturalna, nie zastępuje pełnego preflightu z DO.
+- Odczytowa kontrola struktury wykazała 69/69 poprawnych rekordów subskrypcji i 1/1 poprawne powiązanie. W chwili audytu 60 subskrypcji było aktywnych, 9 wygasłych; 7 rekordów nie ma pola `source`; migrator v2 przypisze im `legacy_unknown`, bez fałszywej atrybucji do `admin`. Jeden Kick User ID występuje w dwóch rekordach nicków z różnymi terminami — migrator D1 scala je pod stabilnym ID i zachowuje najpóźniejszy termin. Spośród 68 unikalnych ID subskrybentów 58 indeksów pomocniczych jest zgodnych, 10 brakuje; nie znaleziono osieroconych ani niezgodnych indeksów. Migracja opiera się na rekordach kanonicznych `sub:<username>`, więc brakujące indeksy pomocnicze nie są pomijane. To kontrola strukturalna, nie zastępuje pełnego preflightu z DO.
 - Produkcyjna baza D1 `kick-sub-checker` miała zero rekordów biznesowych w tabelach `channels`, `account_links`, `guild_configs`, `subscriptions`, `webhook_events` i `audit_log`.
-- Migracje SQL `0001` i `0002` były już odzwierciedlone w schemacie. Następnie zastosowano `0003`–`0007` i zweryfikowano triggery, tabele migratora, indeks Kick User ID oraz kolumny lease webhooków. Nie importowano żadnych danych KV.
+- Migracje SQL `0001` i `0002` były już odzwierciedlone w schemacie. Następnie zastosowano `0003`–`0007` i zweryfikowano triggery, tabele migratora, indeks Kick User ID oraz kolumny lease webhooków. Migracja `0008` jest dodana w branchu, ale nie została zastosowana produkcyjnie. Nie importowano żadnych danych KV.
 - Zmiana schematu D1 `0003`–`0007` została wykonana przed zauważeniem, że wcześniejszy nagłówek runbooka zakazywał jakichkolwiek zapisów do produkcyjnego D1. Były to wyłącznie addytywne migracje schematu na pustej bazie; Worker nie ma bindingu do tej bazy. Nie wykonuję dalszych zmian produkcyjnych bez osobnej zgody.
 - Branch `feature/kicksubchecker-v2-backend` zawiera nowszy backend, D1/DO i konfigurację Cron. CI dla SHA `2dca150f9effdd355587b3380a20c202e356b0cd` zakończyło się sukcesem na Node 24 i Node 18.17. PR #1 nadal jest otwarty; kod nie został wdrożony ani scalony.
 
@@ -260,6 +260,14 @@ Dodatkowa kontrola tożsamości kanału:
 - Zmiana `D1_ENABLED`: niewykonana.
 - Produkcyjne operacje webhooków Kick: niewykonane.
 - Produkcyjne dane KV/D1: tylko odczyt; nie wykonywano zapisów biznesowych.
-- Migracje D1 `0003`–`0007`: zastosowane addytywnie na pustej bazie; Worker produkcyjny nie ma do niej bindingu.
+- Migracje D1 `0003`–`0007`: zastosowane addytywnie na pustej bazie; migracja `0008`: tylko w repo, nie zastosowana produkcyjnie. Worker produkcyjny nie ma bindingu do D1.
 
 Ten dokument nie stanowi zgody na cutover. Produkcyjna operacja wymaga osobnej, jawnej decyzji.
+
+
+### Rozstrzygnięcie pochodzenia legacy source — branch v2
+
+- Migracja SQL `0008_legacy_unknown_subscription_source.sql` rozszerza CHECK tabeli `subscriptions` o `legacy_unknown`, zachowując istniejące rekordy i odtwarzając indeksy tabeli (w tym indeks po Kick User ID).
+- Migrator przypisuje `legacy_unknown` rekordom z brakującym, pustym lub nieobsługiwanym polem `source`. Nie przypisuje im `admin` bez dowodu.
+- Zdarzenia webhook nadal akceptują wyłącznie rzeczywiste typy eventów; `legacy_unknown` nie jest dozwolonym źródłem webhooka ani nowej subskrypcji.
+- Migracja `0008` nie została zastosowana na produkcyjnej D1. Produkcyjny cutover pozostaje NO-GO i wymaga osobnej zgody.
