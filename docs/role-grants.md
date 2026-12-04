@@ -19,7 +19,7 @@ Migracja `0009_role_grants.sql` dodaje trwały rejestr operacji ról. Rekord jes
 
 Unikalność obejmuje pełną tożsamość nadania w konkretnym serwerze. Relink A→B zachowuje rekord A z intencją revoke i tworzy/aktualizuje oddzielny rekord B. Dzięki temu starego zadania A nie da się pomylić z nowym grantem B. Żadna operacja nie może uznać timeoutu za sukces bez świeżego odczytu członka z Discord REST.
 
-Samo fencing w D1 nie anuluje żądania, które już dotarło do Discorda. Dlatego synchronizator serializuje mutacje dla pary guild/user, po każdej mutacji wykonuje świeży odczyt Discord REST i targeted reconcile dla tej pary. Zapis wyniku wymaga nadal zgodnej generacji i lease. Konflikt 409 oznacza, że nowsza decyzja wygrała: kolejka jest odczytywana ponownie od początku, z limitem restartów w jednym przebiegu. Globalny reconcile jest wykonywany na początku przebiegu; po mutacji nie skanujemy wszystkich kont.
+Samo fencing w D1 nie anuluje żądania, które już dotarło do Discorda. Dlatego synchronizator serializuje mutacje dla pary guild/user, po każdej mutacji wykonuje świeży odczyt Discord REST i targeted reconcile dla tej pary. Zapis wyniku wymaga nadal zgodnej generacji i lease. Konflikt 409 oznacza, że nowsza decyzja wygrała: kolejka jest odczytywana ponownie od początku, z limitem restartów w jednym przebiegu. Globalny reconcile jest wykonywany na początku przebiegu; po mutacji nie skanujemy wszystkich kont. Gdy 5xx/timeout pozostawia wynik mutacji niejednoznaczny, wynik retry zachowuje lease przez 120 sekund. Lease blokuje inne operacje tej samej pary guild/user; nowe generacje nie czyszczą aktywnego lease. Po potwierdzonej mutacji, gdy wynik jest już niejednoznaczny tylko z powodu nowszej generacji, endpoint release-stale zwalnia stary lease i zapisuje osobny wpis audytu. Bot planuje ponowny przebieg po oknie kwarantanny.
 
 ## Retry
 
@@ -63,7 +63,7 @@ Tabela nie przechowuje tokenów OAuth, sekretów ani nicków jako identyfikatora
 | Objaw | Zachowanie systemu | Działanie operatora |
 |---|---|---|
 | 429 | Retry-After trafia do harmonogramu ponowień | Nie uruchamiaj ręcznie kolejnych synchronizacji; poczekaj |
-| 5xx / timeout | Świeży odczyt REST; niejednoznaczny wynik trafia do retry | Sprawdź status Discord API i logi, pozostaw kolejkę |
+| 5xx / timeout | Świeży odczyt REST; niejednoznaczny wynik trafia do retry z 120-sekundową kwarantanną lease | Sprawdź status Discord API i logi, pozostaw kolejkę |
 | 403 / brak Manage Roles | failed, bez agresywnego retry | Przywróć uprawnienie i hierarchię ról, następnie ręcznie wznowij rekord |
 | Rola usunięta | failed, bez automatycznego tworzenia innej roli | Utwórz nową rolę i ustaw ją przez /config-rola; stary revoke pozostaje widoczny |
 | Unknown Member przy revoke | Nieobecność członka potwierdza brak roli; revoke może przejść do revoked | Po ponownym dołączeniu sprawdź grant dla aktualnego linku |
@@ -76,7 +76,7 @@ Tabela nie przechowuje tokenów OAuth, sekretów ani nicków jako identyfikatora
 - failed nie jest automatycznie ponawiany. Najpierw usuń przyczynę: uprawnienia, hierarchię, brakującą rolę lub dostęp do serwera.
 - Przed ręcznym wznowieniem sprawdź broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id, desired_state, operation_generation i świeży stan subskrypcji.
 - Ręczne wznowienie wykonuj jako atomowy batch D1: zmień failed na pending_grant albo pending_revoke zgodnie z desired_state, zwiększ operation_generation, wyzeruj attempt_count i next_retry_at_ms, wyczyść lease i last_error, a w tym samym batchu dodaj wpis role_grant.manual_retry do audit_log.
-- Nie zmieniaj desired_state ręcznie na podstawie nicku Kick. Nie wstawiaj granted ani revoked bez potwierdzenia świeżym Discord REST.
+- Nie zmieniaj desired_state ręcznie na podstawie nicku Kick. Nie czyść aktywnego lease ręcznie. Nie wstawiaj granted ani revoked bez potwierdzenia świeżym Discord REST.
 - Po wznowieniu uruchom /sprawdz-teraz i zweryfikuj wynik oraz nowy wpis audytu.
 
 ## Kontrola diagnostyczna

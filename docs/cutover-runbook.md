@@ -294,7 +294,7 @@ Etap 7 dodaje migrację 0009_role_grants.sql. Jest ona wymagana przed uruchomien
 3. Na testowym serwerze użyj /config-rola. Potwierdź rekord w guild_configs z prawidłowym broadcaster_id i guild_id.
 4. Połącz testowe konto Kick OAuth. Sprawdź, że grant powstaje tylko dla wiarygodnej aktywnej subskrypcji.
 5. Przetestuj /odlacz-konto z potwierdzeniem. Potwierdź, że w jednej transakcji powstał pending_revoke, link został usunięty i zapisano account.unlinked.
-6. Zasymuluj 429, 503, timeout, 403, usuniętą rolę i Unknown Member. Sprawdź retry, failed oraz świeży odczyt Discord REST.
+6. Zasymuluj 429, 503, timeout, 403, usuniętą rolę i Unknown Member. Sprawdź retry, 120-sekundową kwarantannę lease dla niejednoznacznych mutacji, release-stale po nowszej generacji, failed oraz świeży odczyt Discord REST.
 7. Zrestartuj bota z oczekującym zadaniem. Potwierdź odzyskanie kolejki bez odtwarzania jej z pamięci procesu.
 8. Testuj co najmniej dwa serwery Discord i dwa kanały Kick w odizolowanych fixture'ach; nie używaj produkcyjnych kont ani serwerów.
 
