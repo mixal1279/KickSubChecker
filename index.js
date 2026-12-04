@@ -894,7 +894,7 @@ async function handleRegisterEvents(request, env) {
       OBSLUGIWANE_EVENTY_KICK.map((event) => {
         const previous = poprzednieId?.[event];
         const ids = Array.isArray(previous) ? previous : typeof previous === 'string' ? [previous] : [];
-        return [event, [...new Set(ids.filter((id) => typeof id === 'string' && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)))];
+        return [event, [...new Set(ids.filter((id) => typeof id === 'string' && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)))]];
       }),
     );
     for (const { name, subscription_id } of data.data) {
