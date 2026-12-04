@@ -116,6 +116,23 @@ export function utworzRepozytoriumD1(db) {
       const nick = normalizujNick(kickUsername);
       const teraz = Date.now();
       const polecenia = [
+        // Zachowaj stare Kick ID i wygeneruj trwały revoke dla każdej skonfigurowanej gildii.
+        db.prepare(`
+          INSERT INTO role_grants
+            (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+             status, desired_state, operation_generation, attempt_count, next_retry_at_ms,
+             created_at_ms, updated_at_ms)
+          SELECT al.broadcaster_id, gc.guild_id, al.discord_user_id, al.kick_user_id,
+                 gc.subscriber_role_id, 'pending_revoke', 'revoke', 1, 0, 0, ?, ?
+          FROM account_links al
+          JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
+          WHERE al.broadcaster_id = ? AND al.discord_user_id = ?
+          ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
+          DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
+            operation_generation = role_grants.operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
+        `).bind(teraz, teraz, kanal, discord),
         db.prepare('DELETE FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?').bind(kanal, discord),
         db.prepare(`
           INSERT INTO account_links
@@ -137,14 +154,39 @@ export function utworzRepozytoriumD1(db) {
               WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
             ) = 1
         `).bind(kick, kanal, nick, kanal, discord, kick, nick, kanal, nick),
-        // Reconnect is authoritative for the current username of this stable Kick ID.
-        // Keep expiry/source untouched; only refresh the display/search username.
         db.prepare(`
           UPDATE subscriptions
           SET kick_username = ?, updated_at_ms = ?
           WHERE broadcaster_id = ? AND kick_user_id = ?
             AND kick_username IS NOT ?
         `).bind(nick, teraz, kanal, kick, nick),
+        // Grant jest tworzony wyłącznie dla wiarygodnej, aktualnie aktywnej subskrypcji.
+        db.prepare(`
+          INSERT INTO role_grants
+            (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+             status, desired_state, operation_generation, attempt_count, next_retry_at_ms,
+             created_at_ms, updated_at_ms)
+          SELECT al.broadcaster_id, gc.guild_id, al.discord_user_id, al.kick_user_id,
+                 gc.subscriber_role_id, 'pending_grant', 'grant', 1, 0, 0, ?, ?
+          FROM account_links al
+          JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
+          WHERE al.broadcaster_id = ? AND al.discord_user_id = ? AND al.kick_user_id = ?
+            AND EXISTS (
+              SELECT 1 FROM subscriptions sub
+              WHERE sub.broadcaster_id = al.broadcaster_id
+                AND sub.kick_user_id = al.kick_user_id
+                AND sub.expires_at_ms > ?
+                AND sub.source IN (
+                  'channel.subscription.new', 'channel.subscription.renewal',
+                  'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+                )
+            )
+          ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
+          DO UPDATE SET status = 'pending_grant', desired_state = 'grant',
+            operation_generation = role_grants.operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
+        `).bind(teraz, teraz, kanal, discord, kick, teraz),
         przygotujAudyt(db, {
           broadcasterId: kanal, actorType: actorId ? 'admin' : 'discord_user',
           actorId: actorId || discord, action: 'account.linked',
@@ -152,7 +194,7 @@ export function utworzRepozytoriumD1(db) {
           metadata: { kick_user_id: kick, kick_username: nick },
         }),
       ];
-      // D1 batch wykonuje zestaw atomowo. Konflikt unikalnego kick_user_id wycofa także DELETE.
+      // Link, stary revoke, warunkowy nowy grant i audit są jedną transakcją D1.
       const wyniki = await db.batch(polecenia);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Łączenie kont (operacja ${i + 1})`));
     },
@@ -183,7 +225,24 @@ export function utworzRepozytoriumD1(db) {
     async odlaczKonto({ broadcasterId, discordUserId, actorId }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const discord = wymagajId(discordUserId, 'ID użytkownika Discord');
+      const teraz = Date.now();
       const wynik = await db.batch([
+        db.prepare(`
+          INSERT INTO role_grants
+            (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+             status, desired_state, operation_generation, attempt_count, next_retry_at_ms,
+             created_at_ms, updated_at_ms)
+          SELECT al.broadcaster_id, gc.guild_id, al.discord_user_id, al.kick_user_id,
+                 gc.subscriber_role_id, 'pending_revoke', 'revoke', 1, 0, 0, ?, ?
+          FROM account_links al
+          JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
+          WHERE al.broadcaster_id = ? AND al.discord_user_id = ?
+          ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
+          DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
+            operation_generation = role_grants.operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
+        `).bind(teraz, teraz, kanal, discord),
         db.prepare('DELETE FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?').bind(kanal, discord),
         przygotujAudyt(db, {
           broadcasterId: kanal, actorType: actorId ? 'admin' : 'discord_user',
