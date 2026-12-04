@@ -1461,7 +1461,8 @@ async function handleApi(request, env) {
       || !/^[0-9a-f-]{36}$/i.test(String(body.lease_token || ''))
       || !['granted', 'revoked', 'blocked', 'retry'].includes(body.action)
       || (body.reason !== undefined && (typeof body.reason !== 'string' || body.reason.length > 500))
-      || (body.retry_after_ms !== undefined && !Number.isSafeInteger(body.retry_after_ms))) {
+      || (body.retry_after_ms !== undefined && (!Number.isSafeInteger(body.retry_after_ms)
+        || body.retry_after_ms < 1_000 || body.retry_after_ms > 3_600_000))) {
       return json({ error: 'invalid_role_grant_completion' }, 400);
     }
     const args = { grantId: grantComplete[1], leaseToken: body.lease_token };
