@@ -619,6 +619,42 @@ test('callback KV przy relinkowaniu usuwa poprzednie indeksy nicku i Kick ID', a
   assert.equal(JSON.parse(env.kv.get(`link:discord:${discordId}`)).kick_user_id, '987654321');
 });
 
+test('callback KV aktualizuje nick subskrypcji po ponownym OAuth tego samego Kick ID', async () => {
+  const env = utworzEnv();
+  env.kv.set('config:broadcaster_id', '123456789');
+  const discordId = '123456789012345678';
+  const kickId = '111222333';
+  const expiry = new Date(Date.now() + 45 * 86_400_000).toISOString();
+  const linked = { discord_id: discordId, username: 'OldNick', kick_user_id: kickId };
+  env.kv.set(`link:discord:${discordId}`, JSON.stringify(linked));
+  env.kv.set('link:kick:oldnick', JSON.stringify(linked));
+  env.kv.set(`link:kick-id:${kickId}`, JSON.stringify(linked));
+  const subscription = {
+    user_id: kickId, username: 'OldNick', expires_at: expiry,
+    source: 'channel.subscription.renewal', updated_at: new Date().toISOString(),
+  };
+  env.kv.set('sub:oldnick', JSON.stringify(subscription));
+  env.kv.set(`sub:user_id:${kickId}`, JSON.stringify(subscription));
+
+  const stateToken = 'StateToken_123456789012354';
+  await dodajState(env, { owner: false, discord_id: discordId, stateToken });
+  await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
+    ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
+    : odpowiedzKick({ data: [{ user_id: kickId, username: 'NewNick' }] }), async () => {
+    const response = await worker.fetch(request(`/callback?code=${code}&state=${stateToken}`), env);
+    assert.equal(response.status, 200);
+  });
+
+  const byName = JSON.parse(env.kv.get('sub:newnick'));
+  const byId = JSON.parse(env.kv.get(`sub:user_id:${kickId}`));
+  assert.equal(byName.user_id, kickId);
+  assert.equal(byName.username, 'newnick');
+  assert.equal(byName.expires_at, expiry);
+  assert.equal(byName.source, 'channel.subscription.renewal');
+  assert.deepEqual(byId, byName);
+  assert.equal(env.kv.has('sub:oldnick'), false);
+});
+
 test('callback KV zachowawczo blokuje kolizję nicku z legacy rekordem bez Kick ID', async () => {
   const env = utworzEnv();
   env.kv.set('config:broadcaster_id', '123456789');
