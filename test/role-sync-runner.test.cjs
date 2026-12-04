@@ -42,6 +42,9 @@ function makeHarness({
   const client = { guilds: { fetch: async () => guild } };
   const workerRequest = async (route) => {
     calls.worker.push(route);
+    if (route === '/api/role-grants/reconcile') {
+      throw Object.assign(new Error('Not found'), { status: 404 });
+    }
     if (route.startsWith('/api/links')) {
       if (linksFailure) throw linksFailure;
       const url = new URL(route, 'https://worker.test');

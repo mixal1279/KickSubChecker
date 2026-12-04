@@ -148,6 +148,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
 
         const desiredHasRole = desiredState === 'grant';
         let hasRole = member.roles.cache.has(String(task.role_id));
+        const wasPresent = hasRole;
         if (hasRole !== desiredHasRole) {
           try {
             if (desiredHasRole) await member.roles.add(role, 'Aktywna subskrypcja Kick — trwały rejestr');
@@ -192,10 +193,10 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
             continue;
           }
           await save('granted');
-          stats.added += hasRole ? 0 : 1;
+          stats.added += wasPresent ? 0 : 1;
         } else {
           await save('revoked');
-          stats.removed += hasRole ? 0 : 1;
+          stats.removed += wasPresent ? 1 : 0;
         }
       } catch (error) {
         stats.errors++;
