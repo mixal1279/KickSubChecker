@@ -27,7 +27,14 @@ function harness({ job = null, links = [{ discord_id: '22345678901234567', usern
         }
         roles.add(id);
       },
-      remove: async (id) => { calls.push(['remove', id]); if (removeError) throw removeError; roles.delete(id); },
+      remove: async (id) => {
+        calls.push(['remove', id]);
+        if (removeError) {
+          if (removeError.applyBeforeThrow) roles.delete(id);
+          throw removeError.error || removeError;
+        }
+        roles.delete(id);
+      },
     },
   };
   const guild = {
@@ -58,7 +65,7 @@ function harness({ job = null, links = [{ discord_id: '22345678901234567', usern
     }
     if (route.endsWith('/complete')) {
       const body = JSON.parse(options.body);
-      calls.push(['complete', body.action]);
+      calls.push(['complete', body.action, body.retry_after_ms]);
       if (body.action === 'granted' && completeGrantedError) throw completeGrantedError;
       return { success: true, grant: { status: body.action === 'granted' ? 'active' : body.action } };
     }
@@ -138,6 +145,38 @@ test('błąd 429 przy odbieraniu pozostawia grant do ponowienia', async () => {
   const stats = await h.reconcile(() => {});
   assert.equal(h.roles.has('44556677889900112'), true);
   assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'retry'));
+  assert.equal(stats.removed, 0);
+  assert.equal(stats.errors, 1);
+});
+
+test('Discord 429 respektuje retry_after z odpowiedzi API', async () => {
+  const h = harness({
+    job: baseJob('pending_revoke'),
+    initialRoles: ['44556677889900112'],
+    removeError: Object.assign(new Error('Rate limited'), {
+      status: 429, retryAfter: 2_500,
+    }),
+  });
+  const stats = await h.reconcile(() => {});
+  const retryCall = h.calls.find(([kind, action]) => kind === 'complete' && action === 'retry');
+  assert.ok(retryCall);
+  assert.equal(retryCall[2], 2_750);
+  assert.equal(stats.errors, 1);
+});
+
+test('timeout po skutecznym remove pozostawia rolę zdjętą i planuje bezpieczne ponowienie', async () => {
+  const h = harness({
+    job: baseJob('pending_revoke'),
+    initialRoles: ['44556677889900112'],
+    removeError: {
+      applyBeforeThrow: true,
+      error: Object.assign(new Error('Gateway timeout'), { status: 504 }),
+    },
+  });
+  const stats = await h.reconcile(() => {});
+  assert.equal(h.roles.has('44556677889900112'), false);
+  assert.ok(h.calls.some(([kind, action]) => kind === 'complete' && action === 'retry'));
+  assert.equal(h.calls.some(([kind, action]) => kind === 'complete' && action === 'revoked'), false);
   assert.equal(stats.removed, 0);
   assert.equal(stats.errors, 1);
 });
