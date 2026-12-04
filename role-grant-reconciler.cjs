@@ -11,7 +11,7 @@ function createRoleGrantReconciler({
 }) {
   if (!client || typeof loadConfig !== 'function' || typeof workerRequest !== 'function'
     || manageRolesPermission == null) {
-    throw new TypeError('createRoleGrantReconciler wymaga client, loadConfig, workerRequest, checkSub i manageRolesPermission.');
+    throw new TypeError('createRoleGrantReconciler wymaga client, loadConfig, workerRequest i manageRolesPermission.');
   }
   let running = false;
 
