@@ -14,7 +14,7 @@ Poniższe odczyty wykonano bez ujawniania sekretów:
 - Produkcyjny KV zawiera 69 kanonicznych rekordów subskrypcji i 58 indeksów pomocniczych po Kick User ID (łącznie 127 kluczy `sub:`), 1 rekord kanonicznego powiązania Discord, 1 zgodny indeks Kick po nicku oraz rekordy stanu OAuth. Wartości tokenów nie były odczytywane.
 - Odczytowa kontrola struktury wykazała 69/69 poprawnych rekordów subskrypcji i 1/1 poprawne powiązanie. W chwili audytu 60 subskrypcji było aktywnych, 9 wygasłych; 7 rekordów nie ma pola `source`; migrator v2 przypisze im `legacy_unknown`, bez fałszywej atrybucji do `admin`. Jeden Kick User ID występuje w dwóch rekordach nicków z różnymi terminami — migrator D1 scala je pod stabilnym ID i zachowuje najpóźniejszy termin. Spośród 68 unikalnych ID subskrybentów 58 indeksów pomocniczych jest zgodnych, 10 brakuje; nie znaleziono osieroconych ani niezgodnych indeksów. Migracja opiera się na rekordach kanonicznych `sub:<username>`, więc brakujące indeksy pomocnicze nie są pomijane. To kontrola strukturalna, nie zastępuje pełnego preflightu z DO.
 - Produkcyjna baza D1 `kick-sub-checker` miała zero rekordów biznesowych w tabelach `channels`, `account_links`, `guild_configs`, `subscriptions`, `webhook_events` i `audit_log`.
-- Migracje SQL `0001` i `0002` były już odzwierciedlone w schemacie. Następnie zastosowano `0003`–`0007` i zweryfikowano triggery, tabele migratora, indeks Kick User ID oraz kolumny lease webhooków. Migracja `0008` jest dodana w branchu, ale nie została zastosowana produkcyjnie. Nie importowano żadnych danych KV.
+- Migracje SQL `0001` i `0002` były już odzwierciedlone w schemacie. Następnie zastosowano `0003`–`0007` i zweryfikowano triggery, tabele migratora, indeks Kick User ID oraz kolumny lease webhooków. Migracje `0008` (`legacy_unknown`) i `0009` (`role_grants`) są dodane w repozytorium i testowane, ale nie zostały zastosowane produkcyjnie. Nie importowano żadnych danych KV.
 - Zmiana schematu D1 `0003`–`0007` została wykonana przed zauważeniem, że wcześniejszy nagłówek runbooka zakazywał jakichkolwiek zapisów do produkcyjnego D1. Były to wyłącznie addytywne migracje schematu na pustej bazie; Worker nie ma bindingu do tej bazy. Nie wykonuję dalszych zmian produkcyjnych bez osobnej zgody.
 - Branch `feature/kicksubchecker-v2-backend` zawiera nowszy backend, D1/DO i konfigurację Cron. CI dla SHA `2dca150f9effdd355587b3380a20c202e356b0cd` zakończyło się sukcesem na Node 24 i Node 18.17. PR #1 nadal jest otwarty; kod nie został wdrożony ani scalony.
 
@@ -32,7 +32,7 @@ Przed rozpoczęciem jakiejkolwiek operacji produkcyjnej osoba wykonująca cutove
 - [ ] `MIGRATION_WRITE_FREEZE` ma dokładnie wartość `false` przed rozpoczęciem freeze. Nie pozostawiać nieznanej wartości.
 - [ ] Sekrety `BOT_API_SECRET` i `ADMIN_API_SECRET` istnieją, są różne i nie są ujawniane w logach ani konfiguracji bota.
 - [ ] Token właściciela w SQLite Durable Object jest dostępny. Dry-run wymaga ważnego access tokena; nie odświeża go w trybie dry-run.
-- [ ] Baza D1 ma zastosowane migracje `0001`–`0007` we właściwej kolejności. Repozytorium nie ma automatycznego rejestru zastosowanych migracji — trzeba potwierdzić stan schematu, a nie polegać na samym pliku konfiguracyjnym.
+- [ ] Baza staging D1 ma zastosowane migracje `0001`–`0009` we właściwej kolejności; dla produkcji wymagany jest osobny zatwierdzony plan migracji i potwierdzenie schematu. Repozytorium nie ma automatycznego rejestru zastosowanych migracji — trzeba potwierdzić stan schematu, a nie polegać na samym pliku konfiguracyjnym.
 - [ ] Istnieje zweryfikowany backup D1 wykonany przed importem. Zachowano identyfikator/znacznik czasu backupu i potwierdzono, że można go odtworzyć.
 - [ ] Zachowano istniejący namespace KV. Nie tworzyć nowego namespace, nie podmieniać jego ID i nie usuwać starego KV.
 - [ ] Ustalono okno serwisowe i osobę decyzyjną, która może przerwać operację.
@@ -260,7 +260,7 @@ Dodatkowa kontrola tożsamości kanału:
 - Zmiana `D1_ENABLED`: niewykonana.
 - Produkcyjne operacje webhooków Kick: niewykonane.
 - Produkcyjne dane KV/D1: tylko odczyt; nie wykonywano zapisów biznesowych.
-- Migracje D1 `0003`–`0007`: zastosowane addytywnie na pustej bazie; migracja `0008`: tylko w repo, nie zastosowana produkcyjnie. Worker produkcyjny nie ma bindingu do D1.
+- Migracje D1 `0003`–`0007`: zastosowane addytywnie na pustej bazie; migracje `0008` i `0009`: tylko w repo/testowej D1, nie zastosowane produkcyjnie. Worker produkcyjny nie ma bindingu do D1.
 
 Ten dokument nie stanowi zgody na cutover. Produkcyjna operacja wymaga osobnej, jawnej decyzji.
 
@@ -279,7 +279,7 @@ Ten dokument nie stanowi zgody na cutover. Produkcyjna operacja wymaga osobnej, 
 - Migrator przypisuje brakującemu, pustemu lub nieobsługiwanemu `source` wartość `legacy_unknown`; nie dopisuje `admin` bez dowodu. `legacy_unknown` nie jest dozwolony dla nowych webhooków.
 - Test repozytorium obejmuje aliasy legacy oraz brakujące/nieznane źródła. Test integracyjny na dedykowanej testowej D1 stosuje migrację 0008 idempotentnie przed uruchomieniem handlera i potwierdza, że dwa rekordy bez `source` trafiają do `legacy_unknown`, a zero do `admin`.
 - CI run [#843](https://github.com/mixal1279/KickSubChecker/actions/runs/47297117957) dla SHA `5813a8841f3e7cf4ae68e96be5d31be067423ef4`: **PASS**. Node 24: 277/277 testów; Node 18.17: job PASS; syntetyczne webhooki, `npm audit` i testy Durable Objects/workerd: PASS.
-- Produkcyjna D1 nadal ma schemat do `0007`; `0008` jest wyłącznie w repo i w testowej D1. Nie zastosowano jej na produkcji, nie wykonano importu, deployu ani cutoveru.
+- Produkcyjna D1 nadal ma schemat do `0007`; `0008` i `0009` są wyłącznie w repo i w testowej D1. Nie zastosowano ich na produkcji, nie wykonano importu, deployu ani cutoveru.
 - PR #1 pozostaje otwarty i niescalony; aktualny head `5813a8841f3e7cf4ae68e96be5d31be067423ef4`, GitHub raportuje `mergeable=true`. To nie jest zgoda na merge ani deploy.
 
 
