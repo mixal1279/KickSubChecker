@@ -78,14 +78,14 @@ test('łączenie kont jest wykonywane w jednej paczce D1', async () => {
   assert.match(paczka.polecenia[2].sql, /INSERT INTO account_links/);
   assert.match(paczka.polecenia[3].sql, /UPDATE subscriptions/);
   assert.match(paczka.polecenia[3].sql, /EXISTS/);
-  assert.match(paczka.polecenia[3].sql, /COUNT\\(DISTINCT kick_user_id\\)/);
-  assert.match(paczka.polecenia[4].sql, /SET kick_username = \\?, updated_at_ms = \\?/);
-  assert.match(paczka.polecenia[4].sql, /WHERE broadcaster_id = \\? AND kick_user_id = \\?/);
+  assert.match(paczka.polecenia[3].sql, /COUNT\(DISTINCT kick_user_id\)/);
+  assert.match(paczka.polecenia[4].sql, /SET kick_username = \?, updated_at_ms = \?/);
+  assert.match(paczka.polecenia[4].sql, /WHERE broadcaster_id = \? AND kick_user_id = \?/);
   assert.deepEqual(paczka.polecenia[4].args.slice(0, 1), ['PrzykladowyNick']);
   assert.match(paczka.polecenia[5].sql, /INSERT INTO role_grants/);
   assert.match(paczka.polecenia[5].sql, /pending_grant/);
-  assert.match(paczka.polecenia[5].sql, /sub\\.expires_at_ms > \\?/);
-  assert.match(paczka.polecenia[5].sql, /sub\\.source IN/);
+  assert.match(paczka.polecenia[5].sql, /sub\.expires_at_ms > \?/);
+  assert.match(paczka.polecenia[5].sql, /sub\.source IN/);
   assert.match(paczka.polecenia[6].sql, /INSERT INTO audit_log/);
 });
 
@@ -183,7 +183,7 @@ test('uzgadnianie tworzy intencję revoke dla braku aktywnej subskrypcji i nie u
   assert.match(sql, /INSERT INTO role_grants/);
   assert.match(sql, /THEN 'pending_grant' ELSE 'pending_revoke'/);
   assert.match(sql, /THEN 'grant' ELSE 'revoke'/);
-  assert.match(sql, /expires_at_ms > \\?/);
+  assert.match(sql, /expires_at_ms > \?/);
   assert.match(sql, /source IN/);
   assert.match(sql, /WHERE role_grants.desired_state IS NOT excluded.desired_state/);
   assert.deepEqual(db.wywolania[0].args, [2_000_000, 2_000_000, 2_000_000, 2_000_000, '12345']);
@@ -194,9 +194,9 @@ test('pobieranie kolejki ról filtruje due work, wygasłe lease i używa keyset'
   const repo = utworzRepozytoriumD1(db);
   const rows = await repo.pobierzOczekujaceRole({ broadcasterId: '12345', limit: 20, afterId: 7, teraz: 1000 });
   assert.equal(rows.length, 1);
-  assert.match(db.wywolania[0].sql, /next_retry_at_ms <= \\?/);
-  assert.match(db.wywolania[0].sql, /lease_expires_at_ms <= \\?/);
-  assert.match(db.wywolania[0].sql, /id > \\?/);
+  assert.match(db.wywolania[0].sql, /next_retry_at_ms <= \?/);
+  assert.match(db.wywolania[0].sql, /lease_expires_at_ms <= \?/);
+  assert.match(db.wywolania[0].sql, /id > \?/);
   assert.doesNotMatch(db.wywolania[0].sql, /OFFSET/i);
   assert.deepEqual(db.wywolania[0].args, ['12345', 1000, 1000, 7, 20]);
 });
@@ -209,8 +209,8 @@ test('claim zadania roli jest fenced przez generację i wygaśnięcie lease', as
     leaseMs: 60_000, teraz: 5000,
   });
   assert.equal(claimed, true);
-  assert.match(db.wywolania[0].sql, /operation_generation = \\?/);
-  assert.match(db.wywolania[0].sql, /lease_token IS NULL OR lease_expires_at_ms <= \\?/);
+  assert.match(db.wywolania[0].sql, /operation_generation = \?/);
+  assert.match(db.wywolania[0].sql, /lease_token IS NULL OR lease_expires_at_ms <= \?/);
   assert.deepEqual(db.wywolania[0].args, [
     'abcdefghijklmnopqrstuvwx123456', 65000, 5000, 12, 4, 5000, 5000,
   ]);
@@ -224,8 +224,8 @@ test('wynik zadania roli wymaga zgodnego lease i generacji oraz zachowuje audyto
     status: 'revoked', teraz: 9000,
   });
   assert.equal(saved, true);
-  assert.match(db.wywolania[0].sql, /operation_generation = \\?/);
-  assert.match(db.wywolania[0].sql, /lease_token = \\?/);
+  assert.match(db.wywolania[0].sql, /operation_generation = \?/);
+  assert.match(db.wywolania[0].sql, /lease_token = \?/);
   assert.match(db.wywolania[0].sql, /desired_state = 'revoke'/);
   assert.deepEqual(db.wywolania[0].args, [
     'revoked', 'revoked', 'revoked', 0, null,
