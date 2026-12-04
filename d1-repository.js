@@ -116,6 +116,24 @@ export function utworzRepozytoriumD1(db) {
       const nick = normalizujNick(kickUsername);
       const teraz = Date.now();
       const polecenia = [
+        // Stara tożsamość traci uprawnienie w tej samej transakcji co przepięcie.
+        // Tylko potwierdzone granty wolno odebrać; niejednoznaczny pending_grant
+        // zostaje zablokowany, bo nie wiemy, czy Discord zdążył nadać rolę.
+        db.prepare(`
+          UPDATE role_grants
+          SET status = 'pending_revoke', updated_at_ms = ?, next_attempt_at_ms = 0,
+              lease_token = NULL, lease_expires_at_ms = NULL
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND kick_user_id <> ?
+            AND status = 'active'
+        `).bind(teraz, kanal, discord, kick),
+        db.prepare(`
+          UPDATE role_grants
+          SET status = 'blocked', updated_at_ms = ?, lease_token = NULL,
+              lease_expires_at_ms = NULL,
+              last_error = 'Grant identity changed before ownership could be confirmed'
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND kick_user_id <> ?
+            AND status = 'pending_grant'
+        `).bind(teraz, kanal, discord, kick),
         db.prepare('DELETE FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?').bind(kanal, discord),
         db.prepare(`
           INSERT INTO account_links
@@ -183,7 +201,23 @@ export function utworzRepozytoriumD1(db) {
     async odlaczKonto({ broadcasterId, discordUserId, actorId }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const discord = wymagajId(discordUserId, 'ID użytkownika Discord');
+      const teraz = Date.now();
       const wynik = await db.batch([
+        // Zachowujemy ledger do czasu potwierdzenia usunięcia roli w Discord.
+        db.prepare(`
+          UPDATE role_grants
+          SET status = 'pending_revoke', updated_at_ms = ?, next_attempt_at_ms = 0,
+              lease_token = NULL, lease_expires_at_ms = NULL
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND status = 'active'
+        `).bind(teraz, kanal, discord),
+        // Grant bez potwierdzonego sukcesu nie daje prawa do usunięcia istniejącej roli.
+        db.prepare(`
+          UPDATE role_grants
+          SET status = 'blocked', updated_at_ms = ?, lease_token = NULL,
+              lease_expires_at_ms = NULL,
+              last_error = 'Account unlinked before grant ownership could be confirmed'
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND status = 'pending_grant'
+        `).bind(teraz, kanal, discord),
         db.prepare('DELETE FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?').bind(kanal, discord),
         przygotujAudyt(db, {
           broadcasterId: kanal, actorType: actorId ? 'admin' : 'discord_user',
