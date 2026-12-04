@@ -281,3 +281,28 @@ Ten dokument nie stanowi zgody na cutover. Produkcyjna operacja wymaga osobnej, 
 - CI run [#843](https://github.com/mixal1279/KickSubChecker/actions/runs/47297117957) dla SHA `5813a8841f3e7cf4ae68e96be5d31be067423ef4`: **PASS**. Node 24: 277/277 testów; Node 18.17: job PASS; syntetyczne webhooki, `npm audit` i testy Durable Objects/workerd: PASS.
 - Produkcyjna D1 nadal ma schemat do `0007`; `0008` jest wyłącznie w repo i w testowej D1. Nie zastosowano jej na produkcji, nie wykonano importu, deployu ani cutoveru.
 - PR #1 pozostaje otwarty i niescalony; aktualny head `5813a8841f3e7cf4ae68e96be5d31be067423ef4`, GitHub raportuje `mergeable=true`. To nie jest zgoda na merge ani deploy.
+
+
+## 9. Trwały rejestr ról Discord — staging i cutover
+
+Etap 7 dodaje migrację 0009_role_grants.sql. Jest ona wymagana przed uruchomieniem endpointów trwałej kolejki na środowisku D1. Migracja 0009 nie została zastosowana na produkcji.
+
+### Przed staging
+
+1. Utwórz kopię staging D1 i zastosuj migracje 0001–0009 wyłącznie na staging.
+2. Wdróż wersję Worker i bota na staging; sprawdź binding DB, OAUTH_TOKENS, BOT_API_SECRET oraz zakończony latch D1.
+3. Na testowym serwerze użyj /config-rola. Potwierdź rekord w guild_configs z prawidłowym broadcaster_id i guild_id.
+4. Połącz testowe konto Kick OAuth. Sprawdź, że grant powstaje tylko dla wiarygodnej aktywnej subskrypcji.
+5. Przetestuj /odlacz-konto z potwierdzeniem. Potwierdź, że w jednej transakcji powstał pending_revoke, link został usunięty i zapisano account.unlinked.
+6. Zasymuluj 429, 503, timeout, 403, usuniętą rolę i Unknown Member. Sprawdź retry, failed oraz świeży odczyt Discord REST.
+7. Zrestartuj bota z oczekującym zadaniem. Potwierdź odzyskanie kolejki bez odtwarzania jej z pamięci procesu.
+8. Testuj co najmniej dwa serwery Discord i dwa kanały Kick w odizolowanych fixture'ach; nie używaj produkcyjnych kont ani serwerów.
+
+### Po cutoverze — dopiero po osobnej zgodzie operatora
+
+- Sprawdź, czy /config-rola zapisuje konfigurację D1 dla każdego serwera.
+- Monitoruj liczbę pending_grant, pending_revoke, retry i failed, z paginacją po id.
+- Nie oznaczaj operacji jako zakończonej na podstawie samego HTTP 2xx mutacji Discord; wymagany jest świeży odczyt członka.
+- Przy awarii Discord API pozostaw zadania w rejestrze. Nie kasuj role_grants, nie czyść lease ręcznie i nie cofaj migracji, gdy istnieją niepotwierdzone revoke.
+- Przed rollbackiem zatrzymaj bota/synchronizator, zachowaj eksport role_grants i audit_log oraz postępuj według docs/role-grants.md.
+

@@ -35,9 +35,21 @@ Odświeżanie OAuth używa SQLite Durable Object jako źródła prawdy. Przy pie
 - `0006_subscriptions_kick_user_id_idx.sql` dodaje indeks złożony dla zapytań subskrypcji po zweryfikowanym ID Kick i dacie wygaśnięcia.
 - `0007_webhook_processing_lease.sql` dodaje token właściciela i termin lease dla przetwarzania webhooków. Każdy batch odnawia lease, a zapisy i finalizacja wymagają aktualnego tokena; spóźniona instancja nie może zakończyć ani oznaczyć jako błędnego eventu przejętego przez nowsze żądanie.
 
+- 0009_role_grants.sql tworzy trwały rejestr grant/revoke Discord z generacją operacji, lease, retry, indeksami kolejki i ograniczeniem ON DELETE RESTRICT, aby usunięcie kanału nie skasowało niepotwierdzonych revoke.
+
 Migrator KV→D1 również stosuje fencing na poziomie każdego rekordu: `INSERT` powiązania, marker idempotencji i zapis subskrypcji sprawdzają w tej samej transakcji aktywny `migration_runs.lease_token` oraz termin lease według zegara SQLite. Odczyt kontrolny w batchu rozróżnia konflikt danych od utraty lease; stary Worker przerywa pracę zamiast kontynuować zapisy po przejęciu migracji przez inną instancję.
 
 Migracje SQL nie modyfikują KV. Nie edytuj już zastosowanych migracji — zmiany schematu wprowadzaj kolejnymi numerowanymi migracjami. Migracje należy wykonywać dokładnie raz i zapisywać ich zastosowanie w dokumentacji wdrożenia; repozytorium nie ma jeszcze automatycznego rejestru migracji.
+
+
+
+## Trwały rejestr ról Discord — migracja 0009
+
+Migracja 0009_role_grants.sql dodaje rejestr operacji grant/revoke. Klucz logiczny obejmuje kanał Kick, serwer Discord, użytkownika Discord, stabilny Kick User ID i rolę. Tabela zawiera intencję desired_state, generację operacji, licznik prób, termin retry, lease oraz czasy potwierdzenia grant/revoke. Tokeny OAuth i sekrety nie są przechowywane.
+
+account_links, guild_configs, subscriptions i audit_log pozostają źródłami prawdy dla powiązania, konfiguracji, uprawnienia i historii. role_grants jest trwałą kolejką/rejestrem skutków ubocznych Discord API. Unikalność jest ograniczona do pełnej tożsamości w obrębie kanału i serwera. FK ON DELETE RESTRICT chroni rejestr przed kaskadowym usunięciem wraz z kanałem.
+
+Worker udostępnia autoryzowane endpointy dla konfiguracji roli, kolejki, claim/result, globalnego i członkowego reconcile, wake po ponownym dołączeniu oraz unlink. Bot pobiera kolejkę keyset-paginacją, przejmuje lease i weryfikuje wynik przez Discord REST. Szczegóły stanów, procedury unlink, retry, awarii i rollbacku znajdują się w docs/role-grants.md.
 
 ## Budżet zapytań D1 dla migratora
 
