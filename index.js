@@ -1335,8 +1335,37 @@ async function handleApi(request, env) {
   if (['/api/check', '/api/link', '/api/links', '/api/role-grants'].includes(url.pathname) && request.method !== 'GET') {
     return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   }
-  if (['/api/role-grants/claim', '/api/role-grants/result', '/api/role-grants/reconcile', '/api/role-grants/wake', '/api/link/unlink'].includes(url.pathname) && request.method !== 'POST') {
+  if (['/api/role-grants/claim', '/api/role-grants/result', '/api/role-grants/reconcile', '/api/role-grants/wake', '/api/link/unlink', '/api/guild-config/role'].includes(url.pathname) && request.method !== 'POST') {
     return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  if (url.pathname === '/api/guild-config/role') {
+    if (zapisyZamrozone(env)) return json({ error: 'migration_write_freeze' }, 503, { 'Retry-After': '120' });
+    const contentType = request.headers.get('Content-Type') || '';
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(contentType)) return json({ error: 'content_type_must_be_json' }, 415);
+    let rawBody;
+    try { rawBody = await odczytajBodyZLimitem(request, 1024); } catch { return json({ error: 'invalid_request_body' }, 400); }
+    if (rawBody === null) return json({ error: 'payload_too_large' }, 413);
+    let body;
+    try { body = JSON.parse(rawBody); } catch { return json({ error: 'invalid_json' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((key) => !['guild_id', 'role_id', 'actor_id'].includes(key))
+      || typeof body.guild_id !== 'string' || !/^\d{17,20}$/.test(body.guild_id)
+      || typeof body.role_id !== 'string' || !/^\d{17,20}$/.test(body.role_id)
+      || typeof body.actor_id !== 'string' || !/^\d{17,20}$/.test(body.actor_id)) {
+      return json({ error: 'invalid_request_body' }, 400);
+    }
+    const rateLimit = await sprawdzLimitZadan(env, 'discord:' + body.actor_id, 'guild-role-config', 5, 10 * 60_000);
+    if (!rateLimit.allowed) {
+      return json({ error: rateLimit.unavailable ? 'rate_limit_unavailable' : 'rate_limited' },
+        rateLimit.unavailable ? 503 : 429, { 'Retry-After': String(rateLimit.retryAfterSeconds) });
+    }
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'durable_role_config_requires_d1' }, 404);
+    const broadcasterId = await pobierzBroadcasterId(env);
+    await repo.ustawRole({
+      broadcasterId, guildId: body.guild_id, roleId: body.role_id, actorId: body.actor_id,
+    });
+    return json({ configured: true, guild_id: body.guild_id, role_id: body.role_id });
   }
   if (url.pathname === '/api/role-grants') {
     const repo = repozytorium(env);

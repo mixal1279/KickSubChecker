@@ -138,11 +138,6 @@ const syncRoles = createRoleSyncRunner({
 client.on('interactionCreate', async interaction => {
   if (!interaction.isChatInputCommand()) return;
   try {
-    const aktualnaKonfiguracja = loadConfig();
-    if (aktualnaKonfiguracja.guildId && interaction.guildId !== aktualnaKonfiguracja.guildId) {
-      await interaction.reply({ content: 'KickSubChecker jest skonfigurowany dla innego serwera Discord.', ephemeral: true });
-      return;
-    }
     if (interaction.commandName === 'sprawdz-suba') {
       if (await odmowJesliCooldown(interaction)) return;
       await interaction.deferReply({ ephemeral: true });
@@ -232,12 +227,30 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
       if (role.managed || role.position >= botMember.roles.highest.position) {
         await interaction.reply({ content: 'Nie mogę zarządzać tą rolą. Wybierz rolę niezarządzaną i niższą od najwyższej roli bota.', ephemeral: true }); return;
       }
-      const obecna = loadConfig();
-      if (obecna.guildId && obecna.guildId !== interaction.guildId) {
-        await interaction.reply({ content: 'Bot jest już przypisany do innego serwera Discord.', ephemeral: true }); return;
+      try {
+        await workerRequest('/api/guild-config/role', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            guild_id: interaction.guildId, role_id: role.id, actor_id: interaction.user.id,
+          }),
+        });
+        await interaction.reply({
+          content: \`Rola **\${role.name}** została zapisana dla tego serwera w trwałej konfiguracji D1. Synchronizacja obejmuje wszystkie skonfigurowane serwery.\`,
+          ephemeral: true,
+        });
+      } catch (error) {
+        if (Number(error?.status) !== 404) throw error;
+        const obecna = loadConfig();
+        if (obecna.guildId && obecna.guildId !== interaction.guildId) {
+          throw new Error('Tryb legacy obsługuje jeden serwer. Włącz D1, aby skonfigurować wiele serwerów.');
+        }
+        saveConfig({ ...obecna, guildId: interaction.guildId, roleId: role.id });
+        await interaction.reply({
+          content: \`Rola **\${role.name}** została ustawiona lokalnie w trybie legacy. Tryb D1 obsługuje wiele serwerów.\`,
+          ephemeral: true,
+        });
       }
-      saveConfig({ ...obecna, guildId: interaction.guildId, roleId: role.id });
-      await interaction.reply({ content: `Rola **${role.name}** została ustawiona. Synchronizacja odbywa się co 10 minut.`, ephemeral: true });
     } else if (interaction.commandName === 'sprawdz-teraz') {
       if (!interaction.inGuild() || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageRoles)) {
         await interaction.reply({ content: 'Ta komenda wymaga uprawnienia Zarządzanie rolami.', ephemeral: true }); return;

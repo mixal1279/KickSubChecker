@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS role_grants (
   revoked_at_ms INTEGER,
   lease_token TEXT,
   lease_expires_at_ms INTEGER,
-  FOREIGN KEY (broadcaster_id) REFERENCES channels(broadcaster_id) ON DELETE CASCADE,
+  FOREIGN KEY (broadcaster_id) REFERENCES channels(broadcaster_id) ON DELETE RESTRICT,
   CHECK (status IN ('pending_grant', 'granted', 'pending_revoke', 'revoked', 'retry', 'failed')),
   CHECK (desired_state IN ('grant', 'revoke')),
   CHECK (operation_generation > 0),

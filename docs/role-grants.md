@@ -2,7 +2,7 @@
 
 ## Zakres
 
-Migracja `0009_role_grants.sql` dodaje trwały rejestr operacji ról. Rekord jest izolowany przez `broadcaster_id`, `guild_id`, `discord_user_id`, stabilny `kick_user_id` i `role_id`. Nick Kick nie jest kluczem tożsamości. Rekordy nie są usuwane po odłączeniu konta ani po odebraniu roli.
+Migracja `0009_role_grants.sql` dodaje trwały rejestr operacji ról. Rekord jest izolowany przez `broadcaster_id`, `guild_id`, `discord_user_id`, stabilny `kick_user_id` i `role_id`. Nick Kick nie jest kluczem tożsamości. Rekordy nie są usuwane po odłączeniu konta ani po odebraniu roli. FK do `channels` używa `ON DELETE RESTRICT`, więc usunięcie kanału nie może skasować oczekującego revoke ani historii grantów.
 
 ## Stany
 
@@ -31,8 +31,9 @@ Tabela nie przechowuje tokenów OAuth, sekretów ani nicków jako identyfikatora
 
 ## Bezpieczne wdrożenie
 
-1. Wykonać backup D1 i sprawdzić środowisko docelowe.
-2. Zastosować migracje 0001–0009 na bazie staging/test.
-3. Uruchomić testy migracji, relinku, odłączania i współbieżności.
-4. Nie uruchamiać `wrangler deploy` ani migracji produkcyjnej w ramach tej pracy.
-5. Rollback: zatrzymać nowy synchronizator, upewnić się że nie ma aktywnych lease, zachować eksport tabeli `role_grants`, a następnie odtworzyć backup bazy. Nie usuwać tabeli z żywymi zadaniami revoke — mogłoby to odtworzyć osierocone role.
+1. Skonfigurować rolę per serwer przez `/config-rola`; komenda zapisuje `guild_configs` przez autoryzowany endpoint Worker/D1. Tryb legacy obsługuje tylko jeden serwer.
+2. Wykonać backup D1 i sprawdzić środowisko docelowe.
+3. Zastosować migracje 0001–0009 na bazie staging/test.
+4. Uruchomić testy migracji, relinku, odłączania i współbieżności.
+5. Nie uruchamiać `wrangler deploy` ani migracji produkcyjnej w ramach tej pracy.
+6. Rollback: zatrzymać nowy synchronizator, upewnić się że nie ma aktywnych lease, zachować eksport tabeli `role_grants`, a następnie odtworzyć backup bazy. Nie usuwać tabeli z żywymi zadaniami revoke — mogłoby to odtworzyć osierocone role.
