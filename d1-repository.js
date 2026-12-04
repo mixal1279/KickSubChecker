@@ -363,6 +363,73 @@ export function utworzRepozytoriumD1(db) {
       return Number(wynik.meta?.changes || 0);
     },
 
+    async uzgodnijRoleSubskrybenta({ broadcasterId, guildId, discordUserId, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const guild = wymagajId(guildId, 'ID serwera Discord');
+      const discord = wymagajId(discordUserId, 'ID użytkownika Discord');
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(now) || now < 0) throw new TypeError('Nieprawidłowy czas uzgadniania ról członka.');
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = CASE WHEN EXISTS (
+              SELECT 1 FROM subscriptions sub
+              WHERE sub.broadcaster_id = role_grants.broadcaster_id
+                AND sub.kick_user_id = role_grants.kick_user_id
+                AND sub.expires_at_ms > ?
+                AND sub.source IN (
+                  'channel.subscription.new', 'channel.subscription.renewal',
+                  'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+                )
+            ) THEN 'pending_grant' ELSE 'pending_revoke' END,
+            desired_state = CASE WHEN EXISTS (
+              SELECT 1 FROM subscriptions sub
+              WHERE sub.broadcaster_id = role_grants.broadcaster_id
+                AND sub.kick_user_id = role_grants.kick_user_id
+                AND sub.expires_at_ms > ?
+                AND sub.source IN (
+                  'channel.subscription.new', 'channel.subscription.renewal',
+                  'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+                )
+            ) THEN 'grant' ELSE 'revoke' END,
+            operation_generation = operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
+        WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ?
+          AND role_id = (
+            SELECT gc.subscriber_role_id FROM guild_configs gc
+            WHERE gc.broadcaster_id = role_grants.broadcaster_id
+              AND gc.guild_id = role_grants.guild_id
+          )
+          AND EXISTS (
+            SELECT 1 FROM account_links al
+            WHERE al.broadcaster_id = role_grants.broadcaster_id
+              AND al.discord_user_id = role_grants.discord_user_id
+              AND al.kick_user_id = role_grants.kick_user_id
+          )
+          AND EXISTS (
+            SELECT 1 FROM subscriptions sub
+            WHERE sub.broadcaster_id = role_grants.broadcaster_id
+              AND sub.kick_user_id = role_grants.kick_user_id
+              AND sub.source IN (
+                'channel.subscription.new', 'channel.subscription.renewal',
+                'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+              )
+          )
+          AND desired_state <> CASE WHEN EXISTS (
+            SELECT 1 FROM subscriptions sub
+            WHERE sub.broadcaster_id = role_grants.broadcaster_id
+              AND sub.kick_user_id = role_grants.kick_user_id
+              AND sub.expires_at_ms > ?
+              AND sub.source IN (
+                'channel.subscription.new', 'channel.subscription.renewal',
+                'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+              )
+          ) THEN 'grant' ELSE 'revoke' END
+      `).bind(now, now, now, kanal, guild, discord, now).run();
+      sprawdzWynik(wynik, 'Uzgadnianie roli pojedynczego członka');
+      return Number(wynik.meta?.changes || 0);
+    },
+
     async obudzZadaniaRoli({ broadcasterId, guildId, discordUserId, teraz = Date.now() }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const guild = wymagajId(guildId, 'ID serwera Discord');

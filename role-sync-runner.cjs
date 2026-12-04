@@ -56,7 +56,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
     body: JSON.stringify(body),
   });
   try {
-    await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
+    await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) }));
   } catch (error) {
     // Older KV installations have no durable D1 role queue; retain legacy sync there.
     if (Number(error?.status) === 404) return null;
@@ -209,7 +209,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           // A newer D1 generation superseded this in-flight Discord mutation.
           // Re-read the queue from the beginning and apply the current intent immediately.
           restartQueue = true;
-          await workerRequest('/api/role-grants/reconcile', { method: 'POST' }).catch(() => {});
+          await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) })).catch(() => {});
           logFn(`Zadanie roli #${id} zostało zastąpione nowszą generacją; kolejka zostanie ponownie odczytana.`);
           continue;
         }
