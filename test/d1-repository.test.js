@@ -305,6 +305,25 @@ test('błędy Discord są redagowane przed zapisem w role_grants i audit_log', a
   assert.equal(batch.polecenia[1].args[4], 'Bearer [redacted] access_token=[redacted]');
 });
 
+test('zwolnienie lease jest możliwe tylko dla nowszej generacji i zapisuje audyt', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+  const released = await repo.zwolnijStaleLeaseRoli({
+    broadcasterId: '12345', id: 12, generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456', teraz: 9000,
+  });
+  assert.equal(released, true);
+  const batch = db.wywolania[0];
+  assert.equal(batch.polecenia.length, 2);
+  assert.match(batch.polecenia[0].sql, /role_grant\.stale_lease_released/);
+  assert.match(batch.polecenia[0].sql, /operation_generation <> \\?/);
+  assert.match(batch.polecenia[1].sql, /lease_token = \\?/);
+  assert.match(batch.polecenia[1].sql, /operation_generation <> \\?/);
+  assert.deepEqual(batch.polecenia[1].args, [
+    9000, '12345', 12, 4, 'abcdefghijklmnopqrstuvwx123456', 9000,
+  ]);
+});
+
 test('ambiguous retry retains the member lease through a bounded quarantine window', async () => {
   const db = utworzFakeD1();
   const repo = utworzRepozytoriumD1(db);

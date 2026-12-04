@@ -562,6 +562,36 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
     );
     assert.equal(grantState.results?.[0]?.status, 'revoked');
     assert.equal(Number(grantState.results?.[0]?.revoked_at_ms), teraz + 1);
+    // Nowsza generacja nie może być blokowana przez zakończone, ale spóźnione zadanie.
+    const staleRoleId = noweId();
+    const staleGrant = await zapytaj(
+      "INSERT INTO role_grants (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id, status, desired_state, operation_generation, attempt_count, next_retry_at_ms, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, 'pending_revoke', 'revoke', 1, 0, 0, ?, ?)",
+      [broadcasterId, guildId, discordId, kickId, staleRoleId, teraz, teraz],
+    );
+    const staleGrantId = Number(staleGrant.meta?.last_row_id);
+    const staleLease = 'integration-role-stale-lease-0001';
+    assert.equal(await repoD1.przejmijZadanieRoli({
+      id: staleGrantId, generation: 1, leaseToken: staleLease, leaseMs: 60_000, teraz,
+    }), true);
+    await zapytaj(
+      "UPDATE role_grants SET status = 'pending_grant', desired_state = 'grant', operation_generation = 2 WHERE id = ? AND broadcaster_id = ?",
+      [staleGrantId, broadcasterId],
+    );
+    assert.equal(await repoD1.zwolnijStaleLeaseRoli({
+      broadcasterId, id: staleGrantId, generation: 1, leaseToken: staleLease, teraz: teraz + 2,
+    }), true);
+    const staleLeaseState = await zapytaj(
+      'SELECT status, operation_generation, lease_token FROM role_grants WHERE id = ?',
+      [staleGrantId],
+    );
+    assert.equal(staleLeaseState.results?.[0]?.status, 'pending_grant');
+    assert.equal(Number(staleLeaseState.results?.[0]?.operation_generation), 2);
+    assert.equal(staleLeaseState.results?.[0]?.lease_token, null);
+    assert.equal(await repoD1.przejmijZadanieRoli({
+      id: staleGrantId, generation: 2, leaseToken: 'integration-role-stale-lease-0002',
+      leaseMs: 60_000, teraz: teraz + 3,
+    }), true);
+
     const grantAudit = await zapytaj(
       "SELECT action, target_type, target_id FROM audit_log WHERE broadcaster_id = ? AND action = 'role_grant.revoked' AND target_id = ?",
       [broadcasterId, String(grantId)],

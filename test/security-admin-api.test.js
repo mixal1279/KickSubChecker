@@ -318,6 +318,24 @@ test('role task claim returns a one-time lease only for a valid generation', asy
   assert.match(db.calls[0].sql, /operation_generation = \\?/);
 });
 
+test('release-stale endpoint releases only an authenticated stale lease', async () => {
+  const db = utworzFakeRoleDb({ changes: 1 });
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants/release-stale', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 7, operation_generation: 2, lease_token: 'abcdefghijklmnopqrstuvwx123456',
+    }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { released: true });
+  const batch = db.calls.find((call) => call.type === 'batch'
+    && call.statements.some((statement) => /role_grant\.stale_lease_released/.test(statement.sql)));
+  assert.ok(batch);
+  assert.match(batch.statements[0].sql, /operation_generation <> \\?/);
+  assert.match(batch.statements[1].sql, /lease_expires_at_ms > \\?/);
+});
+
 test('role task result rejects an excessive lease quarantine value', async () => {
   const db = utworzFakeRoleDb();
   const response = await worker.fetch(new Request('https://worker.test/api/role-grants/result', {

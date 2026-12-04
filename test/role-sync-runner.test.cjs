@@ -328,6 +328,7 @@ function makeDurableQueueHarness({
     if (route === '/api/role-grants/reconcile') return { reconciled: true, changed: 0 };
     if (route.startsWith('/api/role-grants?')) return { tasks: taskList, next_cursor: null };
     if (route === '/api/role-grants/claim') return { claimed: true, lease_token: 'abcdefghijklmnopqrstuvwx123456' };
+    if (route === '/api/role-grants/release-stale') return { released: true };
     if (route === '/api/role-grants/result') {
       const body = JSON.parse(options.body);
       calls.results.push(body);
