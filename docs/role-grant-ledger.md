@@ -78,10 +78,10 @@ request body. Lease tokens are fencing tokens, not authentication credentials.
 - The OAuth callback currently has two storage paths: D1 repository mode and KV fallback.
   The ledger exists only in D1. Role reconciliation must stay disabled in KV mode; the
   KV link path cannot create or revoke D1-owned grants atomically.
-- `odlaczKonto()` currently exists as a repository method, but there is no public
-  self-unlink endpoint/Discord command yet. A future endpoint must derive the actor ID
-  from the authenticated Discord interaction and enforce self-unlink, or use a separate
-  admin authorization path.
+- `POST /api/link/unlink` and `/odlacz-konto` now implement self-unlink. The bot
+  sends the actor ID from the Discord interaction, and Worker rejects any request where
+  `actor_id !== discord_id`. No admin unlink endpoint is exposed; administrator-driven
+  unlink requires a separate permissioned flow.
 - The current unique index is scoped by broadcaster, guild, Discord user, and role.
   A Discord role is physically shared within a guild. If multiple broadcasters can
   manage the same guild/role, ownership must be reference-counted or globally unique
