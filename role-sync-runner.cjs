@@ -170,7 +170,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
             continue;
           }
           const sub = await checkSub(String(linked.username || ''), String(task.kick_user_id));
-          if (sub?.status !== 'active' && sub?.subscribed !== true) {
+          if (sub?.status !== 'active') {
             await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) }));
             await save('retry', 'Subskrypcja nie ma wiarygodnego statusu active.', Date.now() + 30_000);
             continue;

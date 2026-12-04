@@ -257,6 +257,7 @@ function makeDurableQueueHarness({
   memberError = null,
   linkedKickUserId = '98765',
   subscriptionStatus = 'active',
+  subscriptionSubscribed = undefined,
   tasks = null,
   roleMissing = false,
   hasManageRoles = true,
@@ -345,7 +346,7 @@ function makeDurableQueueHarness({
   };
   const checkSub = async () => {
     calls.checks++;
-    return { status: subscriptionStatus };
+    return { status: subscriptionStatus, ...(subscriptionSubscribed === undefined ? {} : { subscribed: subscriptionSubscribed }) };
   };
   const run = createRoleSyncRunner({
     client, loadConfig: () => ({ guildId: null, roleId: null }),
@@ -362,6 +363,20 @@ test('durable grant is claimed, checked against current identity, and confirmed 
   assert.equal(h.calls.results[0].status, 'granted');
   assert.equal(h.calls.memberFetches, 2);
   assert.equal(h.calls.checks, 2);
+});
+
+test('durable grant rejects unknown subscription status even if subscribed is true', async () => {
+  const h = makeDurableQueueHarness({
+    subscriptionStatus: 'unknown',
+    subscriptionSubscribed: true,
+  });
+  const stats = await h.run(() => {});
+  assert.equal(stats.added, 0);
+  assert.equal(stats.errors, 0);
+  assert.equal(h.roleSet.has('32345678901234567'), false);
+  assert.equal(h.calls.adds, 0);
+  assert.equal(h.calls.results[0].status, 'retry');
+  assert.match(h.calls.results[0].last_error, /wiarygodnego statusu active/);
 });
 
 test('durable revoke processes orphaned role without requiring a current account link', async () => {
