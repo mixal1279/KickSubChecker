@@ -42,6 +42,16 @@ function retryAfterFromDiscord(error) {
   return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1000) : 0;
 }
 
+function isAmbiguousDiscordMutationError(error) {
+  const status = Number(error?.status ?? error?.statusCode ?? error?.httpStatus);
+  if (status === 401 || status === 403 || status === 429 || isPermanentRoleError(error)) return false;
+  if (status >= 500) return true;
+  const code = String(error?.code || error?.cause?.code || '');
+  const message = String(error?.message || '');
+  return /ETIMEDOUT|ECONNRESET|ECONNABORTED|UND_ERR_CONNECT_TIMEOUT/i.test(code)
+    || /timeout|timed out|network|socket hang up|fetch failed/i.test(message);
+}
+
 function isPermanentRoleError(error) {
   const status = Number(error?.status ?? error?.statusCode ?? error?.httpStatus);
   const code = Number(error?.code ?? error?.rawError?.code);
@@ -49,7 +59,7 @@ function isPermanentRoleError(error) {
     || isUnknownGuildError(error) || isUnknownRoleError(error);
 }
 
-async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRolesPermission, logFn }) {
+async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRolesPermission, logFn, scheduleWake }) {
   const jsonPost = (body) => ({
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -96,12 +106,14 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
       }
       if (!claim?.claimed || typeof claim.lease_token !== 'string') continue;
       const leaseToken = claim.lease_token;
-      const save = async (status, lastError = null, nextRetryAtMs = 0) => {
+      const save = async (status, lastError = null, nextRetryAtMs = 0, leaseHoldMs = 0) => {
         await workerRequest('/api/role-grants/result', jsonPost({
           id, operation_generation: generation, lease_token: leaseToken,
           status, last_error: lastError ? String(lastError).slice(0, 500) : null,
           next_retry_at_ms: nextRetryAtMs,
+          lease_hold_ms: leaseHoldMs,
         }));
+        if (status === 'retry' && leaseHoldMs > 0) scheduleWake?.(leaseHoldMs + 5_000);
       };
 
       try {
@@ -165,21 +177,51 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
               hasRole = member.roles.cache.has(String(task.role_id));
             } catch (verifyError) {
               if (isUnknownGuildMemberError(verifyError) && desiredState === 'revoke') {
+                await workerRequest('/api/role-grants/reconcile', jsonPost({
+                  guild_id: String(task.guild_id), discord_id: String(task.discord_user_id),
+                }));
                 await save('revoked');
                 stats.removed++;
                 continue;
               }
+              if (isUnknownGuildMemberError(verifyError) && desiredState === 'grant') {
+                await save('retry', 'Użytkownik opuścił serwer podczas nadawania roli.', Date.now() + 60 * 60_000);
+                continue;
+              }
+              if (isAmbiguousDiscordMutationError(mutationError)) mutationError.roleMutationAmbiguous = true;
               throw mutationError;
             }
-            if (hasRole !== desiredHasRole) throw mutationError;
+            if (hasRole !== desiredHasRole) {
+              if (isAmbiguousDiscordMutationError(mutationError)) mutationError.roleMutationAmbiguous = true;
+              throw mutationError;
+            }
           }
         }
 
         // Re-read after every attempted mutation; cache state is not accepted as proof.
-        member = await guild.members.fetch({ user: String(task.discord_user_id), force: true });
+        try {
+          member = await guild.members.fetch({ user: String(task.discord_user_id), force: true });
+        } catch (verifyError) {
+          if (isUnknownGuildMemberError(verifyError) && desiredState === 'revoke') {
+            await workerRequest('/api/role-grants/reconcile', jsonPost({
+              guild_id: String(task.guild_id), discord_id: String(task.discord_user_id),
+            }));
+            await save('revoked');
+            stats.removed += wasPresent ? 1 : 0;
+            continue;
+          }
+          if (isUnknownGuildMemberError(verifyError) && desiredState === 'grant') {
+            await save('retry', 'Użytkownik opuścił serwer podczas nadawania roli.', Date.now() + 60 * 60_000);
+            continue;
+          }
+          verifyError.roleMutationAmbiguous = true;
+          throw verifyError;
+        }
         hasRole = member.roles.cache.has(String(task.role_id));
         if (hasRole !== desiredHasRole) {
-          throw new Error('Świeży odczyt Discord REST nie potwierdził oczekiwanego stanu roli.');
+          const mismatch = new Error('Świeży odczyt Discord REST nie potwierdził oczekiwanego stanu roli.');
+          mismatch.roleMutationAmbiguous = true;
+          throw mismatch;
         }
 
         if (desiredState === 'grant') {
@@ -212,6 +254,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           // A newer D1 generation superseded this in-flight Discord mutation.
           // Re-read the queue from the beginning and apply the current intent immediately.
           restartQueue = true;
+          scheduleWake?.(125_000);
           await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) })).catch(() => {});
           logFn(`Zadanie roli #${id} zostało zastąpione nowszą generacją; kolejka zostanie ponownie odczytana.`);
           continue;
@@ -222,7 +265,8 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           logFn(`Trwały błąd zadania roli #${id}: ${error.message}`);
         } else {
           const retryDelay = backoffMs(attemptCount, retryAfterFromDiscord(error));
-          await save('retry', error.message, Date.now() + retryDelay).catch((saveError) => {
+          const leaseHoldMs = error?.roleMutationAmbiguous || isAmbiguousDiscordMutationError(error) ? 120_000 : 0;
+          await save('retry', error.message, Date.now() + retryDelay, leaseHoldMs).catch((saveError) => {
             if (Number(saveError?.status) === 409) restartQueue = true;
           });
           logFn(`Ponowienie zadania roli #${id} za ${Math.ceil(retryDelay / 1000)} s: ${error.message}`);
