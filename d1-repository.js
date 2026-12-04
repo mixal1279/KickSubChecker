@@ -384,9 +384,9 @@ export function utworzRepozytoriumD1(db) {
     },
 
     async potwierdzNadanieGrantRoli({ grantId, leaseToken }) {
-      const id = typeof grantId === 'string' && /^[0-9a-f-]{36}$/i.test(grantId) ? grantId : '';
+      const id = typeof grantId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(grantId) ? grantId : '';
       if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
-      if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaseToken)) {
         throw new TypeError('Nieprawidłowy token lease grantu.');
       }
       const teraz = Date.now();
@@ -432,9 +432,9 @@ export function utworzRepozytoriumD1(db) {
     },
 
     async potwierdzOdebranieGrantRoli({ grantId, leaseToken }) {
-      const id = typeof grantId === 'string' && /^[0-9a-f-]{36}$/i.test(grantId) ? grantId : '';
+      const id = typeof grantId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(grantId) ? grantId : '';
       if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
-      if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaseToken)) {
         throw new TypeError('Nieprawidłowy token lease grantu.');
       }
       const teraz = Date.now();
@@ -451,9 +451,9 @@ export function utworzRepozytoriumD1(db) {
     },
 
     async zablokujNiejednoznacznyGrantRoli({ grantId, leaseToken, reason }) {
-      const id = typeof grantId === 'string' && /^[0-9a-f-]{36}$/i.test(grantId) ? grantId : '';
+      const id = typeof grantId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(grantId) ? grantId : '';
       if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
-      if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaseToken)) {
         throw new TypeError('Nieprawidłowy token lease grantu.');
       }
       const opis = typeof reason === 'string' ? reason.trim().slice(0, 500) : '';
@@ -470,9 +470,9 @@ export function utworzRepozytoriumD1(db) {
     },
 
     async ponowGrantRoli({ grantId, leaseToken, error, retryAfterMs = 30_000 }) {
-      const id = typeof grantId === 'string' && /^[0-9a-f-]{36}$/i.test(grantId) ? grantId : '';
+      const id = typeof grantId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(grantId) ? grantId : '';
       if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
-      if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaseToken)) {
         throw new TypeError('Nieprawidłowy token lease grantu.');
       }
       const opoznienie = Number(retryAfterMs);
@@ -650,7 +650,7 @@ export function utworzRepozytoriumD1(db) {
 
     async zakonczWebhook({ broadcasterId, eventId, leaseToken, subscriptions }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
-      if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaseToken)) {
         throw new TypeError('Nieprawidłowy token lease webhooka.');
       }
       if (!Array.isArray(subscriptions) || subscriptions.length > 500) {
@@ -754,7 +754,7 @@ export function utworzRepozytoriumD1(db) {
     },
 
     async oznaczWebhookNieudany({ broadcasterId, eventId, leaseToken }) {
-      if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) return false;
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaseToken)) return false;
       const wynik = await db.prepare(`
         UPDATE webhook_events SET status = 'failed',
           lease_token = NULL, lease_expires_at_ms = NULL
