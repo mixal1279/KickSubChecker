@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b0d12">
+<title>KickSubChecker — Preview LJayLIVE</title>
+<meta name="description" content="Demonstracyjny podgląd panelu KickSubChecker dla społeczności LJayLIVE.">
+<meta name="robots" content="noindex,nofollow">
+<meta property="og:title" content="KickSubChecker — Preview LJayLIVE">
+<meta property="og:description" content="Podgląd panelu użytkownika KickSubChecker. Tryb demonstracyjny.">
+<style>
+:root{color-scheme:dark;--bg:#071321;--panel:#0e2034;--panel2:#142b43;--line:#244968;--text:#f5f9ff;--muted:#9db4c9;--green:#48d89b;--purple:#55bfff;--cyan:#36b7ff;--red:#ffcc35;--yellow:#ffd43b}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 78% -12%,#14528a 0,transparent 38%),radial-gradient(circle at 10% 20%,#12314d 0 1px,transparent 1.8px),var(--bg);background-size:auto,12px 12px,auto;color:var(--text);font:15px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif}
+button,a{font:inherit}button{cursor:pointer}.shell{min-height:100vh;display:grid;grid-template-columns:248px 1fr}.sidebar{border-right:1px solid var(--line);padding:28px 18px;background:rgba(5,17,30,.94);display:flex;flex-direction:column}.brand{display:flex;align-items:center;gap:11px;padding:0 9px 34px;font-weight:750;font-size:17px;letter-spacing:-.4px}.brand-mark{width:35px;height:35px;border-radius:11px;background:linear-gradient(145deg,#ffd83d,#ff9f1c);display:grid;place-items:center;box-shadow:0 8px 25px #ffbd2e35}.brand-mark svg{width:20px}.nav-label{padding:0 11px;color:#687386;text-transform:uppercase;letter-spacing:1.3px;font-size:10px;font-weight:800;margin:10px 0}.nav a{display:flex;align-items:center;gap:12px;color:#a9c1d6;text-decoration:none;padding:11px 12px;border-radius:10px;margin:3px 0;font-size:13px}.nav a.active{color:#fff;background:#12385a;box-shadow:inset 3px 0 #ffd43b}.nav svg{width:17px;height:17px;opacity:.85}.side-bottom{margin-top:auto}.help{border:1px solid var(--line);background:#111722;border-radius:13px;padding:14px;margin:18px 3px}.help strong{font-size:12px}.help p{color:var(--muted);font-size:11px;margin:5px 0 12px}.help a{color:#7bcfff;font-size:12px;text-decoration:none}.profile{display:flex;align-items:center;gap:10px;padding:18px 8px 0;border-top:1px solid var(--line);margin-top:16px}.avatar{width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg,#4d5974,#252c3a);display:grid;place-items:center;font-size:12px;font-weight:700}.profile small{display:block;color:var(--muted);font-size:11px}.main{max-width:1220px;width:100%;padding:36px 48px 60px;margin:auto}.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:35px}.eyebrow{color:#65c8ff;text-transform:uppercase;letter-spacing:1.5px;font-size:10px;font-weight:800}.top h1{font-size:29px;letter-spacing:-1px;margin:5px 0 3px}.sub{color:var(--muted);margin:0;font-size:13px}.top-right{display:flex;gap:10px;align-items:center}.status-pill{border:1px solid #28618b;background:#102b42;color:#b6e5ff;border-radius:30px;padding:7px 11px;font-size:11px;display:flex;gap:7px;align-items:center}.dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 10px #55bfff88}.icon-btn{border:1px solid var(--line);background:var(--panel);color:#b8c1d0;border-radius:10px;width:37px;height:37px;display:grid;place-items:center}.icon-btn svg{width:16px}.creator-avatar{width:82px;height:82px;object-fit:cover;border-radius:14px;border:3px solid #ffd43b;box-shadow:5px 5px 0 #071321;flex:none;z-index:1}.welcome{border:2px solid #28618b;background:linear-gradient(110deg,#103b60,#10283f 65%,#102b3b);border-radius:17px;padding:23px 25px;display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:24px;position:relative;overflow:hidden}.welcome:after{content:"";position:absolute;width:210px;height:210px;border:1px solid #6acaff20;border-radius:50%;right:65px;top:-120px;box-shadow:0 0 0 25px #9b7bff08,0 0 0 55px #9b7bff06}.welcome h2{font-size:18px;margin:0 0 5px}.welcome p{font-size:12px;color:#b1abc2;margin:0;max-width:540px}.welcome .tag{white-space:nowrap;border:1px solid #55477c;background:#493c13;color:#ffe58a;border-radius:8px;padding:7px 10px;font-size:10px;font-weight:700;z-index:1}.grid{display:grid;grid-template-columns:1.15fr .85fr;gap:18px}.card{background:linear-gradient(145deg,#151a25,#111620);border:1px solid var(--line);border-radius:15px;padding:20px;min-width:0}.card-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:17px}.card h3{font-size:14px;margin:0;letter-spacing:-.2px}.muted{color:var(--muted)}.tiny{font-size:11px}.account{display:flex;align-items:center;gap:13px;padding:14px 0;border-top:1px solid #252d39}.account:first-of-type{border-top:0}.service-icon{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;flex:none}.service-icon.kick{background:#123d35;color:#53e49d}.service-icon.discord{background:#153c61;color:#8bd4ff}.service-icon svg{width:22px;height:22px}.account-info{min-width:0;flex:1}.account-info strong{font-size:12px;display:block}.account-info span{font-size:11px;color:var(--muted);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.connected{font-size:10px;color:#9bf2c9;background:#123b32;border:1px solid #276b58;border-radius:20px;padding:5px 8px;white-space:nowrap}.action{border:1px solid #28618b;background:#123b5e;color:#d9f1ff;padding:8px 11px;border-radius:8px;font-size:11px;font-weight:650;white-space:nowrap}.action:hover{background:#19517a}.action.secondary{background:#1a202c;border-color:#30394a;color:#c2cad7}.action.danger{color:#ff9aa8;border-color:#63323e;background:#291820}.divider{height:1px;background:var(--line);margin:15px 0}.sub-card{grid-column:1/-1}.sub-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}.metric{padding:14px;border:1px solid var(--line);border-radius:11px;background:#10151e}.metric label{display:block;color:var(--muted);font-size:10px;margin-bottom:7px}.metric strong{font-size:14px}.active-text{color:var(--green)}.privacy-row{display:flex;align-items:center;justify-content:space-between;gap:15px}.privacy-row p{margin:4px 0 0;color:var(--muted);font-size:11px}.privacy-links{display:flex;gap:17px;flex-wrap:wrap}.privacy-links a{color:#7bcfff;text-decoration:none;font-size:11px}.foot{color:#647084;font-size:10px;text-align:center;padding-top:28px}.toast{position:fixed;bottom:22px;right:22px;background:#12334b;border:1px solid #28618b;color:#d9f1ff;padding:12px 16px;border-radius:10px;font-size:12px;box-shadow:0 12px 35px #0008;opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none}.toast.show{opacity:1;transform:translateY(0)}
+.preview-banner{display:flex;align-items:center;gap:12px;padding:12px 15px;margin:0 0 24px;border:1px solid #8a6c20;border-radius:12px;background:linear-gradient(100deg,#382d10,#1c2630);color:#ffe59a;font-size:12px}.preview-banner strong{display:block;color:#fff0bd;font-size:12px}.preview-banner span{display:block;color:#d4c38f;font-size:11px}.preview-badge{flex:none;padding:5px 8px;border-radius:7px;background:#ffd43b;color:#151a20;font-size:10px;font-weight:900;letter-spacing:.7px}.preview-banner-copy{min-width:0}
+@media(max-width:560px){.creator-avatar{width:62px;height:62px}}
+@media(max-width:850px){.shell{grid-template-columns:72px 1fr}.sidebar{padding:22px 10px}.brand{padding:0 8px 30px}.brand-name,.nav-label,.nav a span,.help,.profile .profile-text{display:none}.nav a{justify-content:center;padding:12px 8px}.profile{justify-content:center;padding:16px 0 0}.main{padding:28px 25px 45px}.grid{grid-template-columns:1fr}.sub-card{grid-column:auto}}
+@media(max-width:560px){.shell{display:block}.sidebar{height:62px;padding:0 14px;border-right:0;border-bottom:1px solid var(--line);flex-direction:row;align-items:center;justify-content:space-between}.brand{padding:0}.nav{display:flex}.nav a{margin:0 2px}.nav a:not(.active){display:none}.side-bottom{display:none}.main{padding:25px 16px 40px}.top{align-items:flex-start}.top h1{font-size:24px}.top-right{flex-direction:column-reverse;align-items:flex-end}.status-pill{font-size:9px}.welcome{align-items:flex-start;flex-direction:column;padding:19px}.welcome .tag{white-space:normal}.sub-grid{grid-template-columns:1fr}.privacy-row{align-items:flex-start;flex-direction:column}.account{gap:9px}.action{padding:7px 8px;font-size:10px}}
+
+/* Dopieszczony układ desktopowy */
+@media (min-width: 851px) {
+  .shell { grid-template-columns: 260px minmax(0, 1fr); }
+  .sidebar { padding: 34px 20px; }
+  .main { max-width: 1560px; padding: 48px clamp(42px, 5vw, 82px) 76px; }
+  .top { margin-bottom: 38px; }
+  .top h1 { font-size: 34px; letter-spacing: -1.25px; }
+  .sub { font-size: 14px; }
+  .welcome { min-height: 166px; padding: 30px 34px; margin-bottom: 26px; border-radius: 19px; }
+  .welcome h2 { font-size: 22px; }
+  .welcome p { max-width: 650px; font-size: 13px; line-height: 1.7; }
+  .creator-avatar { width: 96px; height: 96px; border-radius: 17px; }
+  .grid { grid-template-columns: minmax(0, 1.12fr) minmax(350px, .88fr); gap: 22px; }
+  .card { padding: 25px 26px; border-radius: 17px; background: linear-gradient(145deg, #10243a, #0c1b2c); box-shadow: 0 14px 35px #00000020; }
+  .card h3 { font-size: 15px; }
+  .account { padding: 17px 0; border-color: #244968; }
+  .service-icon { width: 46px; height: 46px; }
+  .account-info strong { font-size: 13px; }
+  .account-info span { font-size: 12px; }
+  .connected, .action { font-size: 11px; }
+  .sub-card { grid-column: 1 / -1; }
+  .sub-grid { gap: 16px; }
+  .metric { padding: 18px 19px; background: #0b1b2b; border-color: #244968; }
+  .metric strong { font-size: 15px; }
+  .privacy-row p { font-size: 12px; }
+  .foot { padding-top: 34px; }
+}
+@media (min-width: 851px) and (max-width: 1120px) {
+  .main { padding: 34px 30px 55px; }
+  .grid { grid-template-columns: minmax(0, 1fr) minmax(290px, .9fr); gap: 16px; }
+  .card { padding: 19px; }
+  .welcome { padding: 22px; }
+  .creator-avatar { width: 76px; height: 76px; }
+}
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="sidebar">
+  <div class="brand"><div class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><path d="M5 18 12 4l7 14M8 13h8"/></svg></div><span class="brand-name">KickSubChecker</span></div>
+  <nav class="nav">
+    <div class="nav-label">Menu główne</div>
+    <a class="active" href="#panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg><span>Panel</span></a>
+    <a href="#konta"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a7 7 0 0 1 14 0v2M17 4a4 4 0 0 1 0 8m2 3a6 6 0 0 1 3 5v1"/></svg><span>Połączone konta</span></a>
+    <a href="#prywatnosc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></svg><span>Prywatność</span></a>
+  </nav>
+  <div class="side-bottom">
+    <div class="help"><strong>Potrzebujesz pomocy?</strong><p>Masz problem z połączeniem kont lub weryfikacją?</p><a href="#pomoc">Centrum pomocy →</a></div>
+    <div class="profile"><div class="avatar">MK</div><div class="profile-text"><strong style="font-size:12px">Twoje konto</strong><small>Przykładowe konto Discord</small></div></div>
+  </div>
+</aside>
+<main class="main" id="panel">
+  <div class="preview-banner" role="note"><span class="preview-badge">PREVIEW</span><div class="preview-banner-copy"><strong>Wersja demonstracyjna KickSubChecker</strong><span>Pokazane konta i statusy są przykładowe. OAuth, płatności i operacje na rolach Discord są wyłączone.</span></div></div>
+  <header class="top">
+    <div><div class="eyebrow">Strefa użytkownika</div><h1>Twój panel</h1><p class="sub">Zarządzaj połączeniami i sprawdzaj status subskrypcji.</p></div>
+    <div class="top-right"><div class="status-pill"><i class="dot"></i> Tryb demonstracyjny</div><button class="icon-btn" aria-label="Powiadomienia" onclick="pokaz('Brak nowych powiadomień.')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button></div>
+  </header>
+  <section class="welcome"><img class="creator-avatar" src="https://files.kick.com/images/user/78095619/profile_image/conversion/a9cf72fc-ebc6-4416-8625-0cca05fc7b7d-fullsize.webp" alt="Zdjęcie profilowe kanału LJayLIVE"><div><div class="eyebrow" style="color:#ffd43b;margin-bottom:5px">Panel społeczności LJayLIVE</div><h2>Witaj w KickSubChecker</h2><p>W jednym miejscu zarządzaj kontami Kick i Discord. Połączenia służą do weryfikacji subskrypcji oraz przyznawania dostępu do odpowiedniego serwera.</p></div><div class="tag">BEZPIECZNE POŁĄCZENIE OAuth</div></section>
+  <div class="grid">
+    <section class="card" id="konta">
+      <div class="card-head"><h3>Połączone konta</h3><span class="muted tiny">2 integracje</span></div>
+      <div class="account">
+        <div class="service-icon kick"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 2h7v7l4-4h7l-6 7 6 10h-7l-4-7-2 2v5H4z"/></svg></div>
+        <div class="account-info"><strong>Kick</strong><span>@twoj_login_kick</span></div>
+        <span class="connected">Przykład</span>
+        <button class="action secondary" onclick="pokaz('To jest podgląd projektu — akcja wymaga backendu.')">Zarządzaj</button>
+      </div>
+      <div class="account">
+        <div class="service-icon discord"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.7 5.2A18 18 0 0 0 15.3 4l-.5 1a16 16 0 0 0-5.6 0l-.5-1a18 18 0 0 0-4.4 1.2C1.5 9.3.7 13.3 1.1 17.2a18 18 0 0 0 5.4 2.7l1.2-2a11 11 0 0 1-1.9-.9l.5-.4a12.8 12.8 0 0 0 11.4 0l.5.4a11 11 0 0 1-1.9.9l1.2 2a18 18 0 0 0 5.4-2.7c.5-4.5-.8-8.5-3.2-12zM8.7 14.5c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2zm6.6 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2z"/></svg></div>
+        <div class="account-info"><strong>Discord</strong><span>Twoje konto Discord</span></div>
+        <span class="connected">Połączono</span>
+        <button class="action secondary" onclick="pokaz('To jest podgląd projektu — akcja wymaga backendu.')">Zarządzaj</button>
+      </div>
+      <div class="divider"></div>
+      <p class="muted tiny">Nie widzisz swojego konta? Połącz je ponownie, aby przywrócić dostęp do funkcji weryfikacji.</p>
+      <button class="action" style="margin-top:12px" onclick="pokaz('Tutaj zostanie uruchomiony proces OAuth.')">＋ Połącz konto</button>
+    </section>
+    <section class="card">
+      <div class="card-head"><h3>Status subskrypcji</h3><span class="connected">Przykładowa</span></div>
+      <div style="display:flex;align-items:center;gap:13px;padding:9px 0 17px">
+        <div class="service-icon kick"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 2h7v7l4-4h7l-6 7 6 10h-7l-4-7-2 2v5H4z"/></svg></div>
+        <div><strong style="font-size:13px">Subskrypcja Kick</strong><div class="muted tiny">Przykładowy kanał streamera</div></div>
+      </div>
+      <div class="divider"></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;margin:10px 0"><span class="muted">Weryfikacja</span><strong class="active-text">Potwierdzona</strong></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;margin:10px 0"><span class="muted">Dostęp Discord</span><strong class="active-text">Przyznany</strong></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;margin:10px 0"><span class="muted">Ostatnie sprawdzenie</span><strong>Przykładowo: dziś</strong></div>
+      <p class="muted tiny" style="margin:17px 0 0">Dane statusu są fikcyjne. W tym podglądzie nie jest wykonywana żadna weryfikacja API.</p>
+    </section>
+    <section class="card sub-card">
+      <div class="card-head"><h3>Informacje o koncie</h3><span class="muted tiny">Twoje dane</span></div>
+      <div class="sub-grid">
+        <div class="metric"><label>IDENTYFIKATOR DISCORD</label><strong>••••••••••••••••</strong></div>
+        <div class="metric"><label>IDENTYFIKATOR KICK</label><strong>••••••••••••••••</strong></div>
+        <div class="metric"><label>STATUS POŁĄCZENIA</label><strong class="active-text">Dane demonstracyjne</strong></div>
+      </div>
+    </section>
+    <section class="card sub-card" id="prywatnosc">
+      <div class="privacy-row"><div><h3>Prywatność i dane</h3><p>Masz kontrolę nad połączeniami. Możesz je odłączyć lub sprawdzić zasady przetwarzania danych.</p></div><div class="privacy-links"><a href="#polityka">Polityka prywatności ↗</a><a href="#regulamin">Regulamin ↗</a></div></div>
+      <div class="divider"></div>
+      <div class="privacy-row"><div><strong style="font-size:12px">Odłącz wszystkie konta</strong><p>Usunie zapisane powiązania z KickSubChecker. Nie usuwa kont Kick ani Discord.</p></div><button class="action danger" onclick="pokaz('Podgląd: tutaj powinno pojawić się potwierdzenie i procedura usuwania danych.')">Odłącz konta</button></div>
+    </section>
+  </div>
+  <footer class="foot">KickSubChecker · Społeczność LJayLIVE · Publiczny podgląd demonstracyjny</footer>
+</main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script>
+let toastTimer;
+function pokaz(t){
+ const el=document.getElementById('toast');
+ el.textContent=t;el.classList.add('show');
+ clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('show'),3200);
+}
+</script>
+</body>
+</html>
