@@ -394,3 +394,62 @@ test('rejoin wake endpoint rejects extra client-controlled fields', async () => 
   assert.deepEqual(await response.json(), { error: 'invalid_request_body' });
   assert.equal(db.calls.length, 0);
 });
+
+
+test('per-guild role configuration is persisted through D1 and audited', async () => {
+  const db = utworzFakeRoleDb();
+  const response = await worker.fetch(new Request('https://worker.test/api/guild-config/role', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      guild_id: '12345678901234567',
+      role_id: '32345678901234567',
+      actor_id: '22345678901234567',
+    }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    configured: true,
+    guild_id: '12345678901234567',
+    role_id: '32345678901234567',
+  });
+  const batch = db.calls.find((call) => call.type === 'batch'
+    && call.statements.some((statement) => /INSERT INTO guild_configs/.test(statement.sql)));
+  assert.ok(batch);
+  assert.equal(batch.statements.length, 4);
+  assert.match(batch.statements[0].sql, /INSERT INTO role_grants/);
+  assert.match(batch.statements[1].sql, /INSERT INTO guild_configs/);
+  assert.match(batch.statements[2].sql, /INSERT INTO role_grants/);
+  assert.match(batch.statements[3].sql, /INSERT INTO audit_log/);
+  assert.deepEqual(batch.statements[1].args.slice(0, 4), [
+    '123456789', '12345678901234567', '32345678901234567', '22345678901234567',
+  ]);
+});
+
+test('per-guild role configuration rejects unauthorized and client-controlled payloads', async () => {
+  const db = utworzFakeRoleDb();
+  const unauthorized = await worker.fetch(new Request('https://worker.test/api/guild-config/role', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      guild_id: '12345678901234567',
+      role_id: '32345678901234567',
+      actor_id: '22345678901234567',
+    }),
+  }), utworzRoleEnv(db));
+  assert.equal(unauthorized.status, 401);
+
+  const invalid = await worker.fetch(new Request('https://worker.test/api/guild-config/role', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      guild_id: '12345678901234567',
+      role_id: '32345678901234567',
+      actor_id: '22345678901234567',
+      broadcaster_id: '999999999',
+    }),
+  }), utworzRoleEnv(db));
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(await invalid.json(), { error: 'invalid_request_body' });
+  assert.equal(db.calls.length, 0);
+});
