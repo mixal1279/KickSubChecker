@@ -282,7 +282,7 @@ test('role queue API requires bot authentication', async () => {
 
 test('role queue rejects invalid pagination before D1 query', async () => {
   const db = utworzFakeRoleDb();
-  const response = await worker.fetch(new Request('https://worker.test/api/role-grants?limit=999'), utworzRoleEnv(db));
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants?limit=999', { headers: { Authorization: 'Bearer bot-secret' } }), utworzRoleEnv(db));
   assert.equal(response.status, 400);
   assert.deepEqual(await response.json(), { error: 'invalid_pagination' });
   assert.equal(db.calls.length, 0);
@@ -291,7 +291,7 @@ test('role queue rejects invalid pagination before D1 query', async () => {
 test('role queue returns only due tasks from the configured broadcaster', async () => {
   const task = { id: 7, guild_id: '12345678901234567', discord_user_id: '22345678901234567', kick_user_id: '98765', role_id: '32345678901234567', desired_state: 'revoke', operation_generation: 2 };
   const db = utworzFakeRoleDb({ rows: [task] });
-  const response = await worker.fetch(new Request('https://worker.test/api/role-grants?limit=20'), utworzRoleEnv(db));
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants?limit=20', { headers: { Authorization: 'Bearer bot-secret' } }), utworzRoleEnv(db));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { tasks: [task], next_cursor: null });
   const query = db.calls.find((call) => call.type === 'all');
@@ -377,8 +377,10 @@ test('rejoin wake endpoint resets only grant intents for the supplied guild and 
   }), utworzRoleEnv(db));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { woken: 1 });
-  assert.match(db.calls[0].sql, /desired_state = 'grant'/);
-  assert.match(db.calls[0].sql, /guild_id = \\?/);
+  const update = db.calls.find((call) => call.type === 'run');
+  assert.ok(update);
+  assert.match(update.sql, /desired_state = 'grant'/);
+  assert.match(update.sql, /guild_id = \\?/);
 });
 
 test('rejoin wake endpoint rejects extra client-controlled fields', async () => {
