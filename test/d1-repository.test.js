@@ -117,6 +117,8 @@ test('tworzenie grantu wymaga aktualnego linku i aktywnej subskrypcji po stabiln
   assert.match(db.wywolania[0].sql, /expires_at_ms > \?/);
   assert.match(db.wywolania[0].sql, /FROM guild_configs/);
   assert.match(db.wywolania[0].sql, /subscriber_role_id = \?/);
+  assert.match(db.wywolania[0].sql, /FROM role_grants blocked/);
+  assert.match(db.wywolania[0].sql, /blocked\.status = 'blocked'/);
   assert.match(db.wywolania[0].sql, /ON CONFLICT DO NOTHING/);
   assert.match(db.wywolania[0].sql, /RETURNING grant_id, status/);
   assert.deepEqual(db.wywolania[0].args.slice(1, 6), ['12345', '23456', '34567', '45678', '56789']);
