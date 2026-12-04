@@ -253,6 +253,54 @@ export function utworzRepozytoriumD1(db) {
       wynik.forEach((element, i) => sprawdzWynik(element, `Odłączanie kont (operacja ${i + 1})`));
     },
 
+    async uzgodnijRoleSubskrybentow({ broadcasterId, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(now) || now < 0) throw new TypeError('Nieprawidłowy czas uzgadniania ról.');
+      const wynik = await db.prepare(`
+        INSERT INTO role_grants
+          (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+           status, desired_state, operation_generation, attempt_count, next_retry_at_ms,
+           created_at_ms, updated_at_ms)
+        SELECT al.broadcaster_id, gc.guild_id, al.discord_user_id, al.kick_user_id,
+               gc.subscriber_role_id,
+               CASE WHEN EXISTS (
+                 SELECT 1 FROM subscriptions sub
+                 WHERE sub.broadcaster_id = al.broadcaster_id
+                   AND sub.kick_user_id = al.kick_user_id
+                   AND sub.expires_at_ms > ?
+                   AND sub.source IN (
+                     'channel.subscription.new', 'channel.subscription.renewal',
+                     'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+                   )
+               ) THEN 'pending_grant' ELSE 'pending_revoke' END,
+               CASE WHEN EXISTS (
+                 SELECT 1 FROM subscriptions sub
+                 WHERE sub.broadcaster_id = al.broadcaster_id
+                   AND sub.kick_user_id = al.kick_user_id
+                   AND sub.expires_at_ms > ?
+                   AND sub.source IN (
+                     'channel.subscription.new', 'channel.subscription.renewal',
+                     'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+                   )
+               ) THEN 'grant' ELSE 'revoke' END,
+               1, 0, 0, ?, ?
+        FROM account_links al
+        JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
+        WHERE al.broadcaster_id = ?
+        ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
+        DO UPDATE SET
+          status = CASE WHEN excluded.desired_state = 'grant' THEN 'pending_grant' ELSE 'pending_revoke' END,
+          desired_state = excluded.desired_state,
+          operation_generation = role_grants.operation_generation + 1,
+          attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+          lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
+        WHERE role_grants.desired_state IS NOT excluded.desired_state
+      `).bind(now, now, now, now, kanal).run();
+      sprawdzWynik(wynik, 'Uzgadnianie trwałego rejestru ról');
+      return Number(wynik.meta?.changes || 0);
+    },
+
     async pobierzOczekujaceRole({ broadcasterId, limit = 50, afterId = 0, teraz = Date.now() }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const bezpiecznyLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 50));
