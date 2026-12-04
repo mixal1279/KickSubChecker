@@ -89,7 +89,7 @@ Endpoint migracyjny, tworzenie linku OAuth właściciela (`/api/owner/start`) or
 - Po rozpoczęciu importu, ale przed cutoverem, utrzymuj `MIGRATION_WRITE_FREEZE=true`. Nie wznawiaj zapisów KV na podstawie samego ustawienia `D1_ENABLED=false`. Jeśli trzeba porzucić import, najpierw ustal stan `migration_runs` i `migration_items`; reset częściowo zaimportowanych danych/markerów wymaga osobnej, kontrolowanej procedury pod freeze. Bez takiego resetu ponowny import może pominąć zmienione rekordy oznaczone już jako zaimportowane.
 - Po cutoverze rollback wersji aplikacji jest dopuszczalny wyłącznie wtedy, gdy cofana wersja nadal obsługuje D1 i aktualny schemat. Zachowaj `D1_ENABLED=true` oraz binding DB.
 - Jeśli nowa wersja aplikacji nie działa z D1, utrzymaj freeze i wdrażaj poprawkę naprzód. Odtworzenie danych wykonuj z backupu D1 lub przez kontrolowaną naprawę D1. Nie traktuj starego KV jako backupu po cutoverze.
-- Przed cutoverem wykonaj i zweryfikuj backup D1 oraz zachowaj raport migracji. Potwierdź też, że produkcyjna baza ma wszystkie migracje `0001–0007`. Nie usuwaj starych kluczy KV ani migracyjnych markerów w ramach samego przełączenia.
+- Przed cutoverem wykonaj i zweryfikuj backup D1 oraz zachowaj raport migracji. Potwierdź też, że produkcyjna baza ma wszystkie migracje `0001–0008`. Nie usuwaj starych kluczy KV ani migracyjnych markerów w ramach samego przełączenia.
 
 ## Dodatkowe zabezpieczenia webhooków
 
@@ -162,3 +162,10 @@ Testy klasy `OAuthTokenStore` działają dodatkowo przez oficjalną integrację 
 Uruchomienie lokalne: `npm install`, następnie `npm run test:do`. CI wykonuje ten zestaw na Node 24, niezależnie od dotychczasowego zestawu Node `node:test`. Testy weryfikują inicjalizację schematu SQLite, transakcyjny rollback po wyjątku, wyłączność równoległych rezerwacji, niezmienność rejestru cutoveru, odtworzenie stanu po evikcji DO oraz idempotentne dokończenie sekwencji rejestr → latch kanału.
 
 To nadal test lokalnego runtime `workerd`, a nie wdrożonego namespace Cloudflare. Nie potwierdza zachowania na infrastrukturze produkcyjnej. Osobny staging jest niedostępny i nie będzie tworzony; to jawne ryzyko operacyjne, które trzeba uwzględnić przed cutoverem. CI nie wykonuje deployu i nie korzysta z produkcyjnych zasobów Cloudflare.
+
+
+## Nieznane pochodzenie rekordów legacy
+
+Migracja SQL `0008_legacy_unknown_subscription_source.sql` dodaje do ograniczenia CHECK źródła `subscriptions` wartość `legacy_unknown`. Migrator mapuje brakujące, puste i nieobsługiwane wartości pola `source` na `legacy_unknown`; nie zakłada, że rekord został dodany przez administratora. Aliasowanie znanych wartości `gift`, `new` i `renewal` pozostaje bez zmian. `legacy_unknown` jest kategorią wyłącznie historyczną i nie jest akceptowane jako źródło nowego webhooka.
+
+Migracja przebudowuje tabelę `subscriptions`, kopiuje wszystkie rekordy i odtwarza indeksy `idx_subscriptions_username`, `idx_subscriptions_expiry` oraz `idx_subscriptions_broadcaster_user_expiry`. Zastosowanie jej do produkcyjnej D1 wymaga osobnej zgody; sam plik w repo nie zmienia produkcyjnej bazy.
