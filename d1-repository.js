@@ -9,6 +9,7 @@ const SOURCE_TYPES = new Set([
   'renewal',
   'admin',
 ]);
+const MIGRATION_SOURCE_TYPES = new Set([...SOURCE_TYPES, 'legacy_unknown']);
 const SOURCE_ALIASES = new Map([
   ['gift', 'channel.subscription.gifts'],
   ['new', 'channel.subscription.new'],
@@ -16,8 +17,10 @@ const SOURCE_ALIASES = new Map([
 ]);
 
 function normalizujSource(source) {
-  if (!SOURCE_TYPES.has(source)) throw new TypeError('Nieobsługiwane źródło subskrypcji.');
-  return SOURCE_ALIASES.get(source) || source;
+  const value = typeof source === 'string' ? source.trim().toLowerCase() : '';
+  if (!value) return 'legacy_unknown';
+  if (!MIGRATION_SOURCE_TYPES.has(value)) return 'legacy_unknown';
+  return SOURCE_ALIASES.get(value) || value;
 }
 
 function wymagajD1(db) {
