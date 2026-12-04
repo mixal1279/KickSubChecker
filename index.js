@@ -1389,23 +1389,25 @@ async function handleApi(request, env) {
     if (zapisyZamrozone(env)) return json({ error: 'migration_write_freeze' }, 503, { 'Retry-After': '120' });
     const repo = repozytorium(env);
     if (!repo) return json({ error: 'role_grants_unavailable' }, 404);
+    let body = null;
+    if (request.body !== null) {
+      const contentType = request.headers.get('Content-Type') || '';
+      if (!/^application\/json(?:\s*;|\s*$)/i.test(contentType)) return json({ error: 'content_type_must_be_json' }, 415);
+      let rawBody;
+      try { rawBody = await odczytajBodyZLimitem(request, 1024); } catch { return json({ error: 'invalid_request_body' }, 400); }
+      if (rawBody === null) return json({ error: 'payload_too_large' }, 413);
+      try { body = JSON.parse(rawBody); } catch { return json({ error: 'invalid_json' }, 400); }
+      if (!body || typeof body !== 'object' || Array.isArray(body)
+        || Object.keys(body).some((key) => !['guild_id', 'discord_id'].includes(key))
+        || typeof body.guild_id !== 'string' || !/^\d{17,20}$/.test(body.guild_id)
+        || typeof body.discord_id !== 'string' || !/^\d{17,20}$/.test(body.discord_id)) {
+        return json({ error: 'invalid_request_body' }, 400);
+      }
+    }
     const broadcasterId = await pobierzBroadcasterId(env);
-    if (request.body === null) {
+    if (body === null) {
       const changed = await repo.uzgodnijRoleSubskrybentow({ broadcasterId });
       return json({ reconciled: true, scope: 'broadcaster', changed });
-    }
-    const contentType = request.headers.get('Content-Type') || '';
-    if (!/^application\/json(?:\s*;|\s*$)/i.test(contentType)) return json({ error: 'content_type_must_be_json' }, 415);
-    let rawBody;
-    try { rawBody = await odczytajBodyZLimitem(request, 1024); } catch { return json({ error: 'invalid_request_body' }, 400); }
-    if (rawBody === null) return json({ error: 'payload_too_large' }, 413);
-    let body;
-    try { body = JSON.parse(rawBody); } catch { return json({ error: 'invalid_json' }, 400); }
-    if (!body || typeof body !== 'object' || Array.isArray(body)
-      || Object.keys(body).some((key) => !['guild_id', 'discord_id'].includes(key))
-      || typeof body.guild_id !== 'string' || !/^\d{17,20}$/.test(body.guild_id)
-      || typeof body.discord_id !== 'string' || !/^\d{17,20}$/.test(body.discord_id)) {
-      return json({ error: 'invalid_request_body' }, 400);
     }
     const changed = await repo.uzgodnijRoleSubskrybenta({
       broadcasterId, guildId: body.guild_id, discordUserId: body.discord_id,
