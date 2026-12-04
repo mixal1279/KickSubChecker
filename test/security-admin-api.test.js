@@ -354,6 +354,26 @@ test('unlink endpoint creates durable revoke before confirming success', async (
   assert.match(batch.statements[2].sql, /kick_user_id = \\?/);
 });
 
+test('unlink conflict after concurrent relink leaves the newer account untouched', async () => {
+  const db = utworzFakeRoleDb({
+    firstRow: { discord_user_id: '22345678901234567', kick_user_id: '98765', kick_username: 'viewer' },
+    changes: 0,
+  });
+  const response = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ discord_id: '22345678901234567' }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: 'link_changed_retry' });
+  const batch = db.calls.find((call) => call.type === 'batch'
+    && call.statements.some((statement) => /INSERT INTO role_grants/.test(statement.sql)));
+  assert.ok(batch);
+  assert.match(batch.statements[0].sql, /al.kick_user_id = \\?/);
+  assert.match(batch.statements[1].sql, /kick_user_id = \\?/);
+  assert.match(batch.statements[2].sql, /kick_user_id = \\?/);
+});
+
 test('unlink endpoint refuses malformed and unauthorized targets', async () => {
   const db = utworzFakeRoleDb();
   const malformed = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
