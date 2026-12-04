@@ -411,6 +411,7 @@ test('429 mutation failure is persisted as retry instead of success', async () =
   assert.equal(stats.errors, 1);
   assert.equal(h.calls.results[0].status, 'retry');
   assert.ok(h.calls.results[0].next_retry_at_ms > Date.now());
+  assert.equal(h.calls.results[0].lease_hold_ms, 120000);
 });
 
 test('403 mutation failure is persisted as terminal failed state', async () => {

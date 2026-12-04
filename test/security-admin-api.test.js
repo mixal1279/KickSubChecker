@@ -318,6 +318,21 @@ test('role task claim returns a one-time lease only for a valid generation', asy
   assert.match(db.calls[0].sql, /operation_generation = \\?/);
 });
 
+test('role task result rejects an excessive lease quarantine value', async () => {
+  const db = utworzFakeRoleDb();
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants/result', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 7, operation_generation: 2, lease_token: 'abcdefghijklmnopqrstuvwx123456',
+      status: 'retry', lease_hold_ms: 999999,
+    }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'invalid_request_body' });
+  assert.equal(db.calls.length, 0);
+});
+
 test('role task result rejects replay after lease is no longer valid', async () => {
   const db = utworzFakeRoleDb({ changes: 0 });
   const response = await worker.fetch(new Request('https://worker.test/api/role-grants/result', {

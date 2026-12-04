@@ -281,12 +281,13 @@ test('wynik zadania roli zapisuje status i audyt tylko dla zgodnego lease/genera
   assert.match(batch.polecenia[0].sql, /role_grant/);
   assert.match(batch.polecenia[0].sql, /operation_generation = \\?/);
   assert.match(batch.polecenia[0].sql, /lease_token = \\?/);
+  assert.match(batch.polecenia[0].sql, /lease_expires_at_ms > \\?/);
   assert.match(batch.polecenia[1].sql, /UPDATE role_grants/);
   assert.match(batch.polecenia[1].sql, /desired_state = 'revoke'/);
   assert.deepEqual(batch.polecenia[1].args, [
     'revoked', 'revoked', 'revoked', 0, null,
-    'revoked', 9000, 'revoked', 9000, 9000,
-    12, 4, 'abcdefghijklmnopqrstuvwx123456', 'revoked', 'revoked', 'revoked',
+    'revoked', 9000, 'revoked', 9000, 0, 'revoked', 0, 'revoked', 9000, 9000,
+    12, 4, 'abcdefghijklmnopqrstuvwx123456', 9000, 'revoked', 'revoked', 'revoked',
   ]);
 });
 
@@ -302,6 +303,21 @@ test('błędy Discord są redagowane przed zapisem w role_grants i audit_log', a
   const metadata = JSON.parse(batch.polecenia[0].args[1]);
   assert.equal(metadata.last_error, 'Bearer [redacted] access_token=[redacted]');
   assert.equal(batch.polecenia[1].args[4], 'Bearer [redacted] access_token=[redacted]');
+});
+
+test('ambiguous retry retains the member lease through a bounded quarantine window', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+  await repo.zakonczZadanieRoli({
+    id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    status: 'retry', nextRetryAtMs: 10000, leaseHoldMs: 120000, teraz: 9000,
+  });
+  const batch = db.wywolania[0];
+  const metadata = JSON.parse(batch.polecenia[0].args[1]);
+  assert.equal(metadata.lease_hold_ms, 120000);
+  assert.match(batch.polecenia[1].sql, /lease_token = CASE WHEN \\? > 0 AND \\? = 'retry'/);
+  assert.match(batch.polecenia[1].sql, /lease_expires_at_ms = CASE WHEN/);
+  assert.equal(batch.polecenia[1].args[13], 129000);
 });
 
 test('spóźniony wynik nie zapisuje audytu ani stanu bez aktywnego lease', async () => {
