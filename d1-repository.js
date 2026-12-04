@@ -89,16 +89,54 @@ export function utworzRepozytoriumD1(db) {
       const role = wymagajId(roleId, 'ID roli Discord');
       const actor = actorId == null ? null : wymagajId(actorId, 'ID administratora');
       const teraz = Date.now();
+      const wyniki = await db.batch([
+        // Zmiana skonfigurowanej roli odbiera wyłącznie role wcześniej potwierdzone
+        // jako nadane przez bota. Niejednoznaczne pending_grant nie daje prawa do remove.
+        db.prepare(`
+          UPDATE role_grants
+          SET status = 'pending_revoke', updated_at_ms = ?, next_attempt_at_ms = 0,
+              lease_token = NULL, lease_expires_at_ms = NULL
+          WHERE broadcaster_id = ? AND guild_id = ? AND role_id <> ? AND status = 'active'
+        `).bind(teraz, kanal, guild, role),
+        db.prepare(`
+          UPDATE role_grants
+          SET status = 'blocked', updated_at_ms = ?, lease_token = NULL,
+              lease_expires_at_ms = NULL,
+              last_error = 'Role configuration changed before grant ownership was confirmed'
+          WHERE broadcaster_id = ? AND guild_id = ? AND role_id <> ? AND status = 'pending_grant'
+        `).bind(teraz, kanal, guild, role),
+        db.prepare(`
+          INSERT INTO guild_configs
+            (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms)
+          SELECT ?, ?, ?, ?, ?, ?
+          WHERE NOT EXISTS (
+            SELECT 1 FROM guild_configs
+            WHERE broadcaster_id = ? AND guild_id <> ?
+          )
+          ON CONFLICT(broadcaster_id, guild_id) DO UPDATE SET
+            subscriber_role_id = excluded.subscriber_role_id,
+            configured_by_discord_id = excluded.configured_by_discord_id,
+            updated_at_ms = excluded.updated_at_ms
+        `).bind(kanal, guild, role, actor, teraz, teraz, kanal, guild),
+      ]);
+      wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Zapis konfiguracji roli (operacja ${i + 1})`));
+      if (Number(wyniki[2]?.meta?.changes || 0) !== 1) {
+        throw new Error('Kanał ma już konfigurację roli przypisaną do innego serwera Discord.');
+      }
+    },
+
+    async pobierzKonfiguracjeRoli({ broadcasterId }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const wynik = await db.prepare(`
-        INSERT INTO guild_configs
-          (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(broadcaster_id, guild_id) DO UPDATE SET
-          subscriber_role_id = excluded.subscriber_role_id,
-          configured_by_discord_id = excluded.configured_by_discord_id,
-          updated_at_ms = excluded.updated_at_ms
-      `).bind(kanal, guild, role, actor, teraz, teraz).run();
-      sprawdzWynik(wynik, 'Zapis konfiguracji roli');
+        SELECT guild_id, subscriber_role_id
+        FROM guild_configs
+        WHERE broadcaster_id = ?
+        ORDER BY guild_id
+        LIMIT 2
+      `).bind(kanal).all();
+      const konfiguracje = wynik?.results || [];
+      if (konfiguracje.length > 1) return { ambiguous: true };
+      return konfiguracje[0] || null;
     },
 
     async pobierzRole({ broadcasterId, guildId }) {
@@ -116,6 +154,24 @@ export function utworzRepozytoriumD1(db) {
       const nick = normalizujNick(kickUsername);
       const teraz = Date.now();
       const polecenia = [
+        // Stara tożsamość traci uprawnienie w tej samej transakcji co przepięcie.
+        // Tylko potwierdzone granty wolno odebrać; niejednoznaczny pending_grant
+        // zostaje zablokowany, bo nie wiemy, czy Discord zdążył nadać rolę.
+        db.prepare(`
+          UPDATE role_grants
+          SET status = 'pending_revoke', updated_at_ms = ?, next_attempt_at_ms = 0,
+              lease_token = NULL, lease_expires_at_ms = NULL
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND kick_user_id <> ?
+            AND status = 'active'
+        `).bind(teraz, kanal, discord, kick),
+        db.prepare(`
+          UPDATE role_grants
+          SET status = 'blocked', updated_at_ms = ?, lease_token = NULL,
+              lease_expires_at_ms = NULL,
+              last_error = 'Grant identity changed before ownership could be confirmed'
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND kick_user_id <> ?
+            AND status = 'pending_grant'
+        `).bind(teraz, kanal, discord, kick),
         db.prepare('DELETE FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?').bind(kanal, discord),
         db.prepare(`
           INSERT INTO account_links
@@ -183,15 +239,258 @@ export function utworzRepozytoriumD1(db) {
     async odlaczKonto({ broadcasterId, discordUserId, actorId }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const discord = wymagajId(discordUserId, 'ID użytkownika Discord');
+      const teraz = Date.now();
       const wynik = await db.batch([
+        // Zachowujemy ledger do czasu potwierdzenia usunięcia roli w Discord.
+        db.prepare(`
+          UPDATE role_grants
+          SET status = 'pending_revoke', updated_at_ms = ?, next_attempt_at_ms = 0,
+              lease_token = NULL, lease_expires_at_ms = NULL
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND status = 'active'
+        `).bind(teraz, kanal, discord),
+        // Grant bez potwierdzonego sukcesu nie daje prawa do usunięcia istniejącej roli.
+        db.prepare(`
+          UPDATE role_grants
+          SET status = 'blocked', updated_at_ms = ?, lease_token = NULL,
+              lease_expires_at_ms = NULL,
+              last_error = 'Account unlinked before grant ownership could be confirmed'
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND status = 'pending_grant'
+        `).bind(teraz, kanal, discord),
         db.prepare('DELETE FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?').bind(kanal, discord),
         przygotujAudyt(db, {
-          broadcasterId: kanal, actorType: actorId ? 'admin' : 'discord_user',
+          broadcasterId: kanal, actorType: actorId && actorId !== discord ? 'admin' : 'discord_user',
           actorId: actorId || discord, action: 'account.unlinked',
           targetType: 'discord_user', targetId: discord,
         }),
       ]);
       wynik.forEach((element, i) => sprawdzWynik(element, `Odłączanie kont (operacja ${i + 1})`));
+      return Number(wynik[2]?.meta?.changes || 0) > 0;
+    },
+
+    async utworzGrantRoli({ broadcasterId, guildId, discordUserId, kickUserId, roleId }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const guild = wymagajId(guildId, 'ID serwera Discord');
+      const discord = wymagajId(discordUserId, 'ID użytkownika Discord');
+      const kick = wymagajId(kickUserId, 'ID użytkownika Kick');
+      const role = wymagajId(roleId, 'ID roli Discord');
+      const teraz = Date.now();
+      const grantId = crypto.randomUUID();
+      const wynik = await db.prepare(`
+        INSERT INTO role_grants (
+          grant_id, broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+          status, created_at_ms, updated_at_ms, next_attempt_at_ms
+        )
+        SELECT ?, ?, ?, ?, ?, ?, 'pending_grant', ?, ?, 0
+        WHERE EXISTS (
+          SELECT 1 FROM account_links
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND kick_user_id = ?
+        )
+        AND EXISTS (
+          SELECT 1 FROM subscriptions current_sub
+          WHERE current_sub.broadcaster_id = ? AND current_sub.kick_user_id = ?
+            AND current_sub.expires_at_ms > ?
+            AND current_sub.source IN ('channel.subscription.new', 'channel.subscription.renewal',
+                                       'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
+            AND current_sub.subscriber_key = (
+              SELECT latest.subscriber_key FROM subscriptions latest
+              WHERE latest.broadcaster_id = current_sub.broadcaster_id
+                AND latest.kick_user_id = current_sub.kick_user_id
+              ORDER BY latest.expires_at_ms DESC, latest.subscriber_key DESC
+              LIMIT 1
+            )
+        )
+        AND EXISTS (
+          SELECT 1 FROM guild_configs
+          WHERE broadcaster_id = ? AND guild_id = ? AND subscriber_role_id = ?
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM role_grants blocked
+          WHERE blocked.broadcaster_id = ?
+            AND blocked.guild_id = ?
+            AND blocked.discord_user_id = ?
+            AND blocked.kick_user_id = ?
+            AND blocked.role_id = ?
+            AND blocked.status = 'blocked'
+        )
+        ON CONFLICT DO NOTHING
+        RETURNING grant_id, status
+      `).bind(
+        grantId, kanal, guild, discord, kick, role, teraz, teraz,
+        kanal, discord, kick, kanal, kick, teraz, kanal, guild, role,
+        kanal, guild, discord, kick, role,
+      ).first();
+      return wynik || null;
+    },
+
+    async zaplanujOdebraniaWygaslychGrantow({ broadcasterId }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const teraz = Date.now();
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = 'pending_revoke', updated_at_ms = ?, next_attempt_at_ms = 0,
+            lease_token = NULL, lease_expires_at_ms = NULL,
+            last_error = 'Subscription expiry confirmed by authoritative D1 record'
+        WHERE broadcaster_id = ? AND status = 'active'
+          AND EXISTS (
+            SELECT 1 FROM subscriptions current_sub
+            WHERE current_sub.broadcaster_id = role_grants.broadcaster_id
+              AND current_sub.kick_user_id = role_grants.kick_user_id
+              AND current_sub.expires_at_ms <= ?
+              AND current_sub.source IN ('channel.subscription.new', 'channel.subscription.renewal',
+                                         'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
+              AND current_sub.subscriber_key = (
+                SELECT latest.subscriber_key FROM subscriptions latest
+                WHERE latest.broadcaster_id = current_sub.broadcaster_id
+                  AND latest.kick_user_id = current_sub.kick_user_id
+                ORDER BY latest.expires_at_ms DESC, latest.subscriber_key DESC
+                LIMIT 1
+              )
+          )
+      `).bind(teraz, kanal, teraz).run();
+      sprawdzWynik(wynik, 'Planowanie odebrania wygasłych grantów');
+      return Number(wynik.meta?.changes || 0);
+    },
+
+    async przejmijGrantRoli({ broadcasterId, leaseMs = 60_000 }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const czasLease = Number(leaseMs);
+      if (!Number.isSafeInteger(czasLease) || czasLease < 5_000 || czasLease > 300_000) {
+        throw new TypeError('Nieprawidłowy czas lease zadania roli.');
+      }
+      const teraz = Date.now();
+      const leaseToken = crypto.randomUUID();
+      return db.prepare(`
+        UPDATE role_grants
+        SET lease_token = ?, lease_expires_at_ms = ?, updated_at_ms = ?,
+            attempt_count = attempt_count + 1
+        WHERE grant_id = (
+          SELECT grant_id FROM role_grants
+          WHERE broadcaster_id = ?
+            AND status IN ('pending_grant', 'pending_revoke')
+            AND next_attempt_at_ms <= ?
+            AND (lease_token IS NULL OR lease_expires_at_ms IS NULL OR lease_expires_at_ms <= ?)
+          ORDER BY
+            CASE status WHEN 'pending_revoke' THEN 0 ELSE 1 END,
+            next_attempt_at_ms ASC, created_at_ms ASC
+          LIMIT 1
+        )
+        AND status IN ('pending_grant', 'pending_revoke')
+        AND next_attempt_at_ms <= ?
+        AND (lease_token IS NULL OR lease_expires_at_ms IS NULL OR lease_expires_at_ms <= ?)
+        RETURNING grant_id, broadcaster_id, guild_id, discord_user_id, kick_user_id,
+                  role_id, status, attempt_count, lease_token, lease_expires_at_ms
+      `).bind(
+        leaseToken, teraz + czasLease, teraz, kanal, teraz, teraz, teraz, teraz,
+      ).first();
+    },
+
+    async potwierdzNadanieGrantRoli({ grantId, leaseToken }) {
+      const id = typeof grantId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(grantId) ? grantId : '';
+      if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaseToken)) {
+        throw new TypeError('Nieprawidłowy token lease grantu.');
+      }
+      const teraz = Date.now();
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = CASE
+              WHEN EXISTS (
+                SELECT 1 FROM account_links l
+                WHERE l.broadcaster_id = role_grants.broadcaster_id
+                  AND l.discord_user_id = role_grants.discord_user_id
+                  AND l.kick_user_id = role_grants.kick_user_id
+              )
+              AND EXISTS (
+                SELECT 1 FROM subscriptions current_sub
+                WHERE current_sub.broadcaster_id = role_grants.broadcaster_id
+                  AND current_sub.kick_user_id = role_grants.kick_user_id
+                  AND current_sub.expires_at_ms > ?
+                  AND current_sub.source IN ('channel.subscription.new', 'channel.subscription.renewal',
+                                             'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
+                  AND current_sub.subscriber_key = (
+                    SELECT latest.subscriber_key FROM subscriptions latest
+                    WHERE latest.broadcaster_id = current_sub.broadcaster_id
+                      AND latest.kick_user_id = current_sub.kick_user_id
+                    ORDER BY latest.expires_at_ms DESC, latest.subscriber_key DESC
+                    LIMIT 1
+                  )
+              )
+              AND EXISTS (
+                SELECT 1 FROM guild_configs g
+                WHERE g.broadcaster_id = role_grants.broadcaster_id
+                  AND g.guild_id = role_grants.guild_id
+                  AND g.subscriber_role_id = role_grants.role_id
+              )
+              THEN 'active' ELSE 'pending_revoke' END,
+            granted_at_ms = ?, revoked_at_ms = NULL, updated_at_ms = ?,
+            next_attempt_at_ms = 0, last_error = NULL,
+            lease_token = NULL, lease_expires_at_ms = NULL
+        WHERE grant_id = ? AND status = 'pending_grant'
+          AND lease_token = ? AND lease_expires_at_ms > ?
+        RETURNING grant_id, status
+      `).bind(teraz, teraz, teraz, id, leaseToken, teraz).first();
+      return wynik || null;
+    },
+
+    async potwierdzOdebranieGrantRoli({ grantId, leaseToken }) {
+      const id = typeof grantId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(grantId) ? grantId : '';
+      if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaseToken)) {
+        throw new TypeError('Nieprawidłowy token lease grantu.');
+      }
+      const teraz = Date.now();
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = 'revoked', revoked_at_ms = ?, updated_at_ms = ?,
+            next_attempt_at_ms = 0, last_error = NULL,
+            lease_token = NULL, lease_expires_at_ms = NULL
+        WHERE grant_id = ? AND status = 'pending_revoke'
+          AND lease_token = ? AND lease_expires_at_ms > ?
+        RETURNING grant_id, status
+      `).bind(teraz, teraz, id, leaseToken, teraz).first();
+      return wynik || null;
+    },
+
+    async zablokujNiejednoznacznyGrantRoli({ grantId, leaseToken, reason }) {
+      const id = typeof grantId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(grantId) ? grantId : '';
+      if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaseToken)) {
+        throw new TypeError('Nieprawidłowy token lease grantu.');
+      }
+      const opis = typeof reason === 'string' ? reason.trim().slice(0, 500) : '';
+      const teraz = Date.now();
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = 'blocked', updated_at_ms = ?, last_error = ?,
+            lease_token = NULL, lease_expires_at_ms = NULL
+        WHERE grant_id = ? AND status = 'pending_grant'
+          AND lease_token = ? AND lease_expires_at_ms > ?
+        RETURNING grant_id, status
+      `).bind(teraz, opis || 'Ambiguous Discord role ownership', id, leaseToken, teraz).first();
+      return wynik || null;
+    },
+
+    async ponowGrantRoli({ grantId, leaseToken, error, retryAfterMs = 30_000 }) {
+      const id = typeof grantId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(grantId) ? grantId : '';
+      if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaseToken)) {
+        throw new TypeError('Nieprawidłowy token lease grantu.');
+      }
+      const opoznienie = Number(retryAfterMs);
+      if (!Number.isSafeInteger(opoznienie) || opoznienie < 1_000 || opoznienie > 3_600_000) {
+        throw new TypeError('Nieprawidłowe opóźnienie ponowienia grantu.');
+      }
+      const opis = typeof error === 'string' ? error.trim().slice(0, 500) : '';
+      const teraz = Date.now();
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET next_attempt_at_ms = ?, updated_at_ms = ?, last_error = ?,
+            lease_token = NULL, lease_expires_at_ms = NULL
+        WHERE grant_id = ? AND status IN ('pending_grant', 'pending_revoke')
+          AND lease_token = ? AND lease_expires_at_ms > ?
+        RETURNING grant_id, status, next_attempt_at_ms
+      `).bind(teraz + opoznienie, teraz, opis || 'Role mutation was not confirmed', id, leaseToken, teraz).first();
+      return wynik || null;
     },
 
     async pobierzPowiazanie({ broadcasterId, discordUserId }) {
@@ -285,7 +584,7 @@ export function utworzRepozytoriumD1(db) {
         SELECT kick_username, expires_at_ms, source
         FROM subscriptions
         WHERE broadcaster_id = ? AND kick_user_id = ?
-        ORDER BY expires_at_ms DESC
+        ORDER BY expires_at_ms DESC, subscriber_key DESC
         LIMIT 1
       `).bind(kanal, kickId).first();
       // Rekord legacy_unknown nie ma wiarygodnego pochodzenia. Sama data
@@ -352,7 +651,7 @@ export function utworzRepozytoriumD1(db) {
 
     async zakonczWebhook({ broadcasterId, eventId, leaseToken, subscriptions }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
-      if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaseToken)) {
         throw new TypeError('Nieprawidłowy token lease webhooka.');
       }
       if (!Array.isArray(subscriptions) || subscriptions.length > 500) {
@@ -456,7 +755,7 @@ export function utworzRepozytoriumD1(db) {
     },
 
     async oznaczWebhookNieudany({ broadcasterId, eventId, leaseToken }) {
-      if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) return false;
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaseToken)) return false;
       const wynik = await db.prepare(`
         UPDATE webhook_events SET status = 'failed',
           lease_token = NULL, lease_expires_at_ms = NULL

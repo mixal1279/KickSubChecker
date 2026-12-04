@@ -70,16 +70,134 @@ test('łączenie kont jest wykonywane w jednej paczce D1', async () => {
 
   const paczka = db.wywolania.find((x) => x.typ === 'batch');
   assert.ok(paczka);
-  assert.equal(paczka.polecenia.length, 5);
-  assert.match(paczka.polecenia[0].sql, /DELETE FROM account_links/);
-  assert.match(paczka.polecenia[1].sql, /INSERT INTO account_links/);
-  assert.match(paczka.polecenia[2].sql, /UPDATE subscriptions/);
-  assert.match(paczka.polecenia[2].sql, /EXISTS \(\s*SELECT 1 FROM account_links/);
-  assert.match(paczka.polecenia[2].sql, /COUNT\(DISTINCT kick_user_id\)/);
-  assert.ok(paczka.polecenia[3].sql.includes('SET kick_username = ?, updated_at_ms = ?'));
-  assert.ok(paczka.polecenia[3].sql.includes('WHERE broadcaster_id = ? AND kick_user_id = ?'));
-  assert.deepEqual(paczka.polecenia[3].args.slice(0, 1), ['PrzykladowyNick']);
-  assert.match(paczka.polecenia[4].sql, /INSERT INTO audit_log/);
+  assert.equal(paczka.polecenia.length, 7);
+  assert.match(paczka.polecenia[0].sql, /UPDATE role_grants[\s\S]*status = 'pending_revoke'/);
+  assert.match(paczka.polecenia[0].sql, /status = 'active'/);
+  assert.match(paczka.polecenia[1].sql, /UPDATE role_grants[\s\S]*status = 'blocked'/);
+  assert.match(paczka.polecenia[1].sql, /status = 'pending_grant'/);
+  assert.match(paczka.polecenia[2].sql, /DELETE FROM account_links/);
+  assert.match(paczka.polecenia[3].sql, /INSERT INTO account_links/);
+  assert.match(paczka.polecenia[4].sql, /UPDATE subscriptions/);
+  assert.match(paczka.polecenia[4].sql, /EXISTS \(\s*SELECT 1 FROM account_links/);
+  assert.match(paczka.polecenia[4].sql, /COUNT\(DISTINCT kick_user_id\)/);
+  assert.ok(paczka.polecenia[5].sql.includes('SET kick_username = ?, updated_at_ms = ?'));
+  assert.ok(paczka.polecenia[5].sql.includes('WHERE broadcaster_id = ? AND kick_user_id = ?'));
+  assert.deepEqual(paczka.polecenia[5].args.slice(0, 1), ['PrzykladowyNick']);
+  assert.match(paczka.polecenia[6].sql, /INSERT INTO audit_log/);
+});
+
+test('odłączenie zachowuje ledger i nie usuwa niepotwierdzonych grantów', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+
+  await repo.odlaczKonto({ broadcasterId: '12345', discordUserId: '23456' });
+
+  const paczka = db.wywolania.find((x) => x.typ === 'batch');
+  assert.ok(paczka);
+  assert.equal(paczka.polecenia.length, 4);
+  assert.match(paczka.polecenia[0].sql, /UPDATE role_grants[\s\S]*status = 'pending_revoke'/);
+  assert.match(paczka.polecenia[0].sql, /status = 'active'/);
+  assert.match(paczka.polecenia[1].sql, /UPDATE role_grants[\s\S]*status = 'blocked'/);
+  assert.match(paczka.polecenia[1].sql, /status = 'pending_grant'/);
+  assert.match(paczka.polecenia[2].sql, /DELETE FROM account_links/);
+  assert.match(paczka.polecenia[3].sql, /INSERT INTO audit_log/);
+});
+
+test('tworzenie grantu wymaga aktualnego linku i aktywnej subskrypcji po stabilnym Kick ID', async () => {
+  const db = utworzFakeD1({ pierwszy: { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'pending_grant' } });
+  const repo = utworzRepozytoriumD1(db);
+  const grant = await repo.utworzGrantRoli({
+    broadcasterId: '12345', guildId: '23456', discordUserId: '34567',
+    kickUserId: '45678', roleId: '56789',
+  });
+  assert.deepEqual(grant, { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'pending_grant' });
+  assert.match(db.wywolania[0].sql, /INSERT INTO role_grants/);
+  assert.match(db.wywolania[0].sql, /EXISTS \([\s\S]*FROM account_links/);
+  assert.match(db.wywolania[0].sql, /EXISTS \([\s\S]*FROM subscriptions/);
+  assert.match(db.wywolania[0].sql, /expires_at_ms > \?/);
+  assert.match(db.wywolania[0].sql, /FROM guild_configs/);
+  assert.match(db.wywolania[0].sql, /subscriber_role_id = \?/);
+  assert.match(db.wywolania[0].sql, /FROM role_grants blocked/);
+  assert.match(db.wywolania[0].sql, /blocked\.status = 'blocked'/);
+  assert.match(db.wywolania[0].sql, /ON CONFLICT DO NOTHING/);
+  assert.match(db.wywolania[0].sql, /RETURNING grant_id, status/);
+  assert.deepEqual(db.wywolania[0].args.slice(1, 6), ['12345', '23456', '34567', '45678', '56789']);
+});
+
+test('wygasłe granty są odbierane tylko przy znanym źródle i braku jakiejkolwiek aktywnej subskrypcji', async () => {
+  const db = utworzFakeD1({ zmiany: 2 });
+  const repo = utworzRepozytoriumD1(db);
+  assert.equal(await repo.zaplanujOdebraniaWygaslychGrantow({ broadcasterId: '12345' }), 2);
+  const sql = db.wywolania[0].sql;
+  assert.match(sql, /status = 'active'/);
+  assert.match(sql, /SELECT 1 FROM subscriptions current_sub/);
+  assert.match(sql, /current_sub\.expires_at_ms <= \?/);
+  assert.match(sql, /latest\.subscriber_key/);
+  assert.match(sql, /ORDER BY latest\.expires_at_ms DESC, latest\.subscriber_key DESC/);
+  assert.doesNotMatch(sql, /legacy_unknown/);
+});
+
+test('claim grantu używa atomowego UPDATE RETURNING i wygasającego lease', async () => {
+  const db = utworzFakeD1({ pierwszy: { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'pending_revoke' } });
+  const repo = utworzRepozytoriumD1(db);
+  const job = await repo.przejmijGrantRoli({ broadcasterId: '12345', leaseMs: 30_000 });
+  assert.deepEqual(job, { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'pending_revoke' });
+  const sql = db.wywolania[0].sql;
+  assert.match(sql, /UPDATE role_grants/);
+  assert.match(sql, /SELECT grant_id FROM role_grants/);
+  assert.match(sql, /lease_expires_at_ms <= \?/);
+  assert.match(sql, /attempt_count = attempt_count \+ 1/);
+  assert.match(sql, /ORDER BY[\s\S]*pending_revoke/);
+  assert.match(sql, /RETURNING grant_id[\s\S]*lease_token/);
+  await assert.rejects(repo.przejmijGrantRoli({ broadcasterId: '12345', leaseMs: 1000 }), /lease/);
+});
+
+test('zatwierdzenie nadania jest fenced i ponownie sprawdza aktualny link oraz subskrypcję', async () => {
+  const db = utworzFakeD1({ pierwszy: { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'active' } });
+  const repo = utworzRepozytoriumD1(db);
+  await repo.potwierdzNadanieGrantRoli({
+    grantId: '123e4567-e89b-12d3-a456-426614174000', leaseToken: '123e4567-e89b-12d3-a456-426614174000',
+  });
+  const sql = db.wywolania[0].sql;
+  assert.match(sql, /WHEN EXISTS \([\s\S]*FROM account_links/);
+  assert.match(sql, /THEN 'active' ELSE 'pending_revoke'/);
+  assert.match(sql, /FROM subscriptions current_sub/);
+  assert.match(sql, /latest\.subscriber_key/);
+  assert.match(sql, /FROM guild_configs g/);
+  assert.match(sql, /subscriber_role_id = role_grants\.role_id/);
+  assert.match(sql, /lease_token = \? AND lease_expires_at_ms > \?/);
+  assert.match(sql, /RETURNING grant_id, status/);
+});
+
+test('potwierdzenie odebrania i blokowanie niejednoznacznego grantu wymagają aktualnego lease', async () => {
+  const db = utworzFakeD1({ pierwszy: { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'revoked' } });
+  const repo = utworzRepozytoriumD1(db);
+  const token = '123e4567-e89b-12d3-a456-426614174000';
+  await repo.potwierdzOdebranieGrantRoli({ grantId: '123e4567-e89b-12d3-a456-426614174000', leaseToken: token });
+  assert.match(db.wywolania[0].sql, /status = 'pending_revoke'/);
+  assert.match(db.wywolania[0].sql, /lease_token = \? AND lease_expires_at_ms > \?/);
+  await repo.zablokujNiejednoznacznyGrantRoli({
+    grantId: '123e4567-e89b-12d3-a456-426614174000', leaseToken: token, reason: 'Role existed before grant',
+  });
+  assert.match(db.wywolania[1].sql, /status = 'pending_grant'/);
+  assert.match(db.wywolania[1].sql, /status = 'blocked'/);
+  assert.match(db.wywolania[1].sql, /lease_token = \? AND lease_expires_at_ms > \?/);
+});
+
+test('retry grantu zachowuje status, zapisuje backoff i odrzuca przeterminowany lease', async () => {
+  const db = utworzFakeD1({ pierwszy: { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'pending_revoke' } });
+  const repo = utworzRepozytoriumD1(db);
+  await repo.ponowGrantRoli({
+    grantId: '123e4567-e89b-12d3-a456-426614174000', leaseToken: '123e4567-e89b-12d3-a456-426614174000',
+    error: 'Discord unavailable', retryAfterMs: 60_000,
+  });
+  assert.match(db.wywolania[0].sql, /status IN \('pending_grant', 'pending_revoke'\)/);
+  assert.match(db.wywolania[0].sql, /next_attempt_at_ms = \?/);
+  assert.match(db.wywolania[0].sql, /lease_token = \? AND lease_expires_at_ms > \?/);
+  await assert.rejects(repo.ponowGrantRoli({
+    grantId: '123e4567-e89b-12d3-a456-426614174000', leaseToken: '123e4567-e89b-12d3-a456-426614174000',
+    retryAfterMs: 0,
+  }), /opóźnienie/);
 });
 
 test('odrzuca niepoprawne ID i nick przed wykonaniem SQL', async () => {
@@ -167,6 +285,41 @@ test('paginacja powiązań D1 używa stabilnego kursora keyset', async () => {
   assert.match(query.sql, /discord_user_id > \?/);
   assert.doesNotMatch(query.sql, /OFFSET/i);
   assert.deepEqual(query.args, ['12345', '23456', 1000]);
+});
+
+test('zmiana konfiguracji roli planuje odebranie starych grantów i blokuje niejednoznaczne', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+  await repo.ustawRole({
+    broadcasterId: '12345', guildId: '23456', roleId: '98765', actorId: '34567',
+  });
+  const batch = db.wywolania.find((item) => item.typ === 'batch');
+  assert.ok(batch);
+  assert.equal(batch.polecenia.length, 3);
+  assert.match(batch.polecenia[0].sql, /status = 'pending_revoke'/);
+  assert.match(batch.polecenia[0].sql, /status = 'active'/);
+  assert.match(batch.polecenia[1].sql, /status = 'blocked'/);
+  assert.match(batch.polecenia[1].sql, /status = 'pending_grant'/);
+  assert.match(batch.polecenia[2].sql, /INSERT INTO guild_configs/);
+  assert.match(batch.polecenia[2].sql, /NOT EXISTS \([\s\S]*guild_id <> \?/);
+});
+
+test('pobranie konfiguracji roli wymaga dokładnie jednego serwera', async () => {
+  const db = utworzFakeD1({ wiersze: [{ guild_id: '23456', subscriber_role_id: '98765' }] });
+  const repo = utworzRepozytoriumD1(db);
+  assert.deepEqual(await repo.pobierzKonfiguracjeRoli({ broadcasterId: '12345' }), {
+    guild_id: '23456', subscriber_role_id: '98765',
+  });
+  assert.match(db.wywolania[0].sql, /LIMIT 2/);
+});
+
+test('wiele konfiguracji serwerów jest jawnie traktowane jako konflikt', async () => {
+  const db = utworzFakeD1({ wiersze: [
+    { guild_id: '23456', subscriber_role_id: '98765' },
+    { guild_id: '34567', subscriber_role_id: '87654' },
+  ] });
+  const repo = utworzRepozytoriumD1(db);
+  assert.deepEqual(await repo.pobierzKonfiguracjeRoli({ broadcasterId: '12345' }), { ambiguous: true });
 });
 
 test('pobieranie roli jest ograniczone do kanału i serwera', async () => {

@@ -1373,6 +1373,122 @@ async function handleApi(request, env) {
     const subscribed = expiry > Date.now();
     return json({ username: record.username || username || null, known: true, status: subscribed ? 'active' : 'inactive', subscribed, expires_at: record.expires_at });
   }
+  if (url.pathname === '/api/role-config') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'd1_required' }, 503);
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(request.headers.get('Content-Type') || '')) {
+      return json({ error: 'content_type_must_be_json' }, 415);
+    }
+    let raw;
+    try { raw = await odczytajBodyZLimitem(request, 1024); } catch { return json({ error: 'invalid_request_body' }, 400); }
+    if (raw === null) return json({ error: 'payload_too_large' }, 413);
+    let body;
+    try { body = JSON.parse(raw); } catch { return json({ error: 'invalid_json' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((key) => !['guild_id', 'role_id', 'actor_id'].includes(key))
+      || typeof body.guild_id !== 'string' || !/^\d{17,20}$/.test(body.guild_id)
+      || typeof body.role_id !== 'string' || !/^\d{17,20}$/.test(body.role_id)
+      || typeof body.actor_id !== 'string' || !/^\d{17,20}$/.test(body.actor_id)) {
+      return json({ error: 'invalid_role_config' }, 400);
+    }
+    const broadcasterId = await pobierzBroadcasterId(env);
+    const existingConfig = await repo.pobierzKonfiguracjeRoli({ broadcasterId });
+    if (existingConfig?.ambiguous
+      || (existingConfig && existingConfig.guild_id !== body.guild_id)) {
+      return json({ error: 'different_discord_guild_already_configured' }, 409);
+    }
+    try {
+      await repo.ustawRole({
+        broadcasterId,
+        guildId: body.guild_id, roleId: body.role_id, actorId: body.actor_id,
+      });
+    } catch (error) {
+      if (String(error.message || '').includes('innego serwera Discord')) {
+        return json({ error: 'different_discord_guild_already_configured' }, 409);
+      }
+      throw error;
+    }
+    return json({ success: true });
+  }
+  if (url.pathname === '/api/role-grants/ensure') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'd1_required' }, 503);
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(request.headers.get('Content-Type') || '')) {
+      return json({ error: 'content_type_must_be_json' }, 415);
+    }
+    let raw;
+    try { raw = await odczytajBodyZLimitem(request, 1024); } catch { return json({ error: 'invalid_request_body' }, 400); }
+    if (raw === null) return json({ error: 'payload_too_large' }, 413);
+    let body;
+    try { body = JSON.parse(raw); } catch { return json({ error: 'invalid_json' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((key) => !['discord_id', 'kick_user_id'].includes(key))
+      || typeof body.discord_id !== 'string' || !/^\d{17,20}$/.test(body.discord_id)
+      || typeof body.kick_user_id !== 'string' || !/^\d{1,32}$/.test(body.kick_user_id)) {
+      return json({ error: 'invalid_role_grant_request' }, 400);
+    }
+    const broadcasterId = await pobierzBroadcasterId(env);
+    const config = await repo.pobierzKonfiguracjeRoli({ broadcasterId });
+    if (!config || config.ambiguous) return json({ error: 'role_config_missing_or_ambiguous' }, 409);
+    const grant = await repo.utworzGrantRoli({
+      broadcasterId, guildId: config.guild_id, discordUserId: body.discord_id,
+      kickUserId: body.kick_user_id, roleId: config.subscriber_role_id,
+    });
+    return json({ success: true, created: Boolean(grant), grant: grant || null });
+  }
+  if (url.pathname === '/api/role-grants/claim') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    if (request.body !== null) return json({ error: 'unexpected_request_body' }, 400);
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'd1_required' }, 503);
+    const broadcasterId = await pobierzBroadcasterId(env);
+    const job = await repo.przejmijGrantRoli({ broadcasterId, leaseMs: 240_000 });
+    return json({ job: job || null });
+  }
+  if (url.pathname === '/api/role-grants/prepare') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    if (request.body !== null) return json({ error: 'unexpected_request_body' }, 400);
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'd1_required' }, 503);
+    const broadcasterId = await pobierzBroadcasterId(env);
+    const revoked = await repo.zaplanujOdebraniaWygaslychGrantow({ broadcasterId });
+    return json({ success: true, scheduled_revocations: revoked });
+  }
+  const grantComplete = url.pathname.match(/^\/api\/role-grants\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/complete$/i);
+  if (grantComplete) {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'd1_required' }, 503);
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(request.headers.get('Content-Type') || '')) {
+      return json({ error: 'content_type_must_be_json' }, 415);
+    }
+    let raw;
+    try { raw = await odczytajBodyZLimitem(request, 2048); } catch { return json({ error: 'invalid_request_body' }, 400); }
+    if (raw === null) return json({ error: 'payload_too_large' }, 413);
+    let body;
+    try { body = JSON.parse(raw); } catch { return json({ error: 'invalid_json' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((key) => !['lease_token', 'action', 'reason', 'retry_after_ms'].includes(key))
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(body.lease_token || ''))
+      || !['granted', 'revoked', 'blocked', 'retry'].includes(body.action)
+      || (body.reason !== undefined && (typeof body.reason !== 'string' || body.reason.length > 500))
+      || (body.retry_after_ms !== undefined && (!Number.isSafeInteger(body.retry_after_ms)
+        || body.retry_after_ms < 1_000 || body.retry_after_ms > 3_600_000))) {
+      return json({ error: 'invalid_role_grant_completion' }, 400);
+    }
+    const args = { grantId: grantComplete[1], leaseToken: body.lease_token };
+    let result;
+    if (body.action === 'granted') result = await repo.potwierdzNadanieGrantRoli(args);
+    else if (body.action === 'revoked') result = await repo.potwierdzOdebranieGrantRoli(args);
+    else if (body.action === 'blocked') result = await repo.zablokujNiejednoznacznyGrantRoli({ ...args, reason: body.reason });
+    else result = await repo.ponowGrantRoli({
+      ...args, error: body.reason, retryAfterMs: body.retry_after_ms ?? 30_000,
+    });
+    if (!result) return json({ error: 'stale_lease_or_invalid_state' }, 409);
+    return json({ success: true, grant: result });
+  }
   if (url.pathname === '/api/owner/start') {
     if (zapisyZamrozone(env)) return json({ error: 'migration_write_freeze' }, 503, { 'Retry-After': '120' });
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
@@ -1410,6 +1526,32 @@ async function handleApi(request, env) {
     await zapiszTokenJednorazowy(env, linkToken, 'link-start', { discord_id: discordId, created_at: Date.now() });
     return json({ url: `${url.origin}/authorize?${new URLSearchParams({ link_token: linkToken })}` });
   }
+  if (url.pathname === '/api/link/unlink') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'd1_required' }, 503);
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(request.headers.get('Content-Type') || '')) {
+      return json({ error: 'content_type_must_be_json' }, 415);
+    }
+    let raw;
+    try { raw = await odczytajBodyZLimitem(request, 1024); } catch { return json({ error: 'invalid_request_body' }, 400); }
+    if (raw === null) return json({ error: 'payload_too_large' }, 413);
+    let body;
+    try { body = JSON.parse(raw); } catch { return json({ error: 'invalid_json' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((key) => !['discord_id', 'actor_id'].includes(key))
+      || typeof body.discord_id !== 'string' || !/^\d{17,20}$/.test(body.discord_id)
+      || typeof body.actor_id !== 'string' || !/^\d{17,20}$/.test(body.actor_id)) {
+      return json({ error: 'invalid_unlink_request' }, 400);
+    }
+    if (body.actor_id !== body.discord_id) return json({ error: 'self_unlink_only' }, 403);
+    const removed = await repo.odlaczKonto({
+      broadcasterId: await pobierzBroadcasterId(env),
+      discordUserId: body.discord_id, actorId: body.actor_id,
+    });
+    if (!removed) return json({ error: 'link_not_found' }, 404);
+    return json({ success: true, role_revocation_scheduled: true });
+  }
   if (url.pathname === '/api/link') {
     const discordId = url.searchParams.get('discord_id') || '';
     if (!/^\d{17,20}$/.test(discordId)) return json({ error: 'invalid_discord_id' }, 400);
@@ -1440,7 +1582,7 @@ async function handleApi(request, env) {
     }
     const dryRun = parametryDryRun[0] !== 'false';
     const preflightId = url.searchParams.get('preflight_id');
-    if (preflightId !== null && !/^[0-9a-f-]{36}$/i.test(preflightId)) {
+    if (preflightId !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(preflightId)) {
       return json({ error: 'invalid_preflight_id' }, 400);
     }
     const legacyPagination = ['links_cursor', 'subscriptions_cursor', 'links_done', 'subscriptions_done'];

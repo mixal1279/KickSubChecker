@@ -9,7 +9,8 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
-const { createRoleSyncRunner } = require('./role-sync-runner.cjs');
+const { createRoleGrantReconciler } = require('./role-grant-reconciler.cjs');
+const { getRetryAfterMs } = require('./worker-http-utils.cjs');
 const { CommandCooldowns } = require('./command-cooldowns.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
@@ -20,6 +21,7 @@ const commandCooldowns = new CommandCooldowns({
   'sprawdz-suba': 5_000,
   'moj-status': 5_000,
   'polacz-konto': 60_000,
+  'odlacz-konto': 60_000,
   'sprawdz-teraz': 30_000,
 });
 
@@ -57,6 +59,7 @@ const commands = [
   new SlashCommandBuilder().setName('sprawdz-suba').setDescription('Sprawdza aktywną subskrypcję na kanale Kick')
     .addStringOption(o => o.setName('nick').setDescription('Nick użytkownika na Kicku').setRequired(true)),
   new SlashCommandBuilder().setName('polacz-konto').setDescription('Bezpiecznie połącz swoje konto Kick przez OAuth'),
+  new SlashCommandBuilder().setName('odlacz-konto').setDescription('Odłącz swoje zweryfikowane konto Kick i zaplanuj odebranie roli'),
   new SlashCommandBuilder().setName('moj-status').setDescription('Sprawdza status subskrypcji połączonego konta Kick'),
   new SlashCommandBuilder().setName('config-rola').setDescription('(Admin) Ustawia rolę aktywnych subskrybentów')
     .addRoleOption(o => o.setName('rola').setDescription('Rola nadawana subskrybentom').setRequired(true))
@@ -94,6 +97,8 @@ async function workerRequest(route, options = {}) {
     if (!response.ok) {
       const error = new Error(body.error || body.message || `Worker zwrócił HTTP ${response.status}`);
       error.status = response.status;
+      const retryAfterMs = getRetryAfterMs(response, body);
+      if (retryAfterMs != null) error.retryAfter = retryAfterMs;
       throw error;
     }
     return body;
@@ -125,11 +130,10 @@ async function getLinkedAccounts() {
   return response;
 }
 
-const syncRoles = createRoleSyncRunner({
+const syncRoles = createRoleGrantReconciler({
   client,
   loadConfig,
   workerRequest,
-  checkSub,
   manageRolesPermission: PermissionFlagsBits.ManageRoles,
 });
 
@@ -168,6 +172,18 @@ client.on('interactionCreate', async interaction => {
 ${result.url}
 
 Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania roli.`);
+    } else if (interaction.commandName === 'odlacz-konto') {
+      if (await odmowJesliCooldown(interaction)) return;
+      await interaction.deferReply({ ephemeral: true });
+      await workerRequest('/api/link/unlink', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          discord_id: interaction.user.id,
+          actor_id: interaction.user.id,
+        }),
+      });
+      await interaction.editReply('Konto Kick zostało odłączone. Jeśli KickSubChecker wcześniej nadał Ci rolę, jej odebranie zostało zapisane w kolejce i nastąpi po potwierdzeniu przez Discord.');
     } else if (interaction.commandName === 'moj-status') {
       if (await odmowJesliCooldown(interaction)) return;
       await interaction.deferReply({ ephemeral: true });
@@ -197,8 +213,17 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
       if (obecna.guildId && obecna.guildId !== interaction.guildId) {
         await interaction.reply({ content: 'Bot jest już przypisany do innego serwera Discord.', ephemeral: true }); return;
       }
+      await workerRequest('/api/role-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          guild_id: interaction.guildId,
+          role_id: role.id,
+          actor_id: interaction.user.id,
+        }),
+      });
       saveConfig({ ...obecna, guildId: interaction.guildId, roleId: role.id });
-      await interaction.reply({ content: `Rola **${role.name}** została ustawiona. Synchronizacja odbywa się co 10 minut.`, ephemeral: true });
+      await interaction.reply({ content: `Rola **${role.name}** została zapisana w konfiguracji Workera i bota. Zmiana jest gotowa do obsługi przez trwały ledger.`, ephemeral: true });
     } else if (interaction.commandName === 'sprawdz-teraz') {
       if (!interaction.inGuild() || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageRoles)) {
         await interaction.reply({ content: 'Ta komenda wymaga uprawnienia Zarządzanie rolami.', ephemeral: true }); return;

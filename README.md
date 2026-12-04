@@ -50,8 +50,8 @@ Projekt ma dwie osobne części: `KickSubChecker.cjs` to bot Discord (Node.js), 
 2. Zainstaluj zależności: `npm install`.
 3. Sprawdź składnię: `npm run check`. Testy Workera uruchom przez `npm test`.
 4. Uruchom bota: `npm start`.
-5. Na serwerze Discord użyj `/config-rola` i wybierz rolę subskrybenta.
-6. Użytkownicy uruchamiają `/polacz-konto`, otwierają jednorazowy link i logują się do Kick. Nick jest pobierany bezpośrednio z autoryzowanego konta. `/moj-status` pokazuje status. `/sprawdz-suba` pozwala sprawdzić publicznie status nicku, ale nie wiąże go z użytkownikiem. Synchronizacja ról działa co 10 minut; administrator może użyć `/sprawdz-teraz`. Komendy sprawdzające mają 5-sekundowy cooldown na użytkownika, `/polacz-konto` 60 sekund, a ręczna synchronizacja 30 sekund. Dodatkowo Worker ogranicza `/api/link/start` do 5 prób na konto Discord w 10 minut, a publiczny `/ljay-live` do 5 prób z jednego adresu IP na minutę; limity są egzekwowane atomowo przez Durable Objects.
+5. Po zatwierdzonym cutoverze backendu D1 (`D1_ENABLED=true` i zastosowane migracje `0001`–`0009`) na serwerze Discord użyj `/config-rola` i wybierz dedykowaną rolę subskrybenta. Endpoint konfiguracji roli nie działa w trybie KV.
+6. Użytkownicy uruchamiają `/polacz-konto`, otwierają jednorazowy link i logują się do Kick. `/odlacz-konto` usuwa własne powiązanie i planuje odebranie wcześniej potwierdzonej roli bota. Nick jest pobierany bezpośrednio z autoryzowanego konta. `/moj-status` pokazuje status. `/sprawdz-suba` pozwala sprawdzić publicznie status nicku, ale nie wiąże go z użytkownikiem. Docelowa synchronizacja ról działa co 10 minut; administrator może użyć `/sprawdz-teraz`. **Na branchu `feature/role-grant-ledger` synchronizacja używa eksperymentalnego D1 ledgeru i reconciliatora.** Wymaga migracji `0009`, działającego D1 i przejścia pełnych testów; nie wdrażaj tego branchu na produkcję ani nie stosuj migracji `0009` przed osobną zgodą i zielonym CI. Komendy sprawdzające mają 5-sekundowy cooldown na użytkownika, `/polacz-konto` i `/odlacz-konto` po 60 sekund, a ręczna synchronizacja 30 sekund. Dodatkowo Worker ogranicza `/api/link/start` do 5 prób na konto Discord w 10 minut, a publiczny `/ljay-live` do 5 prób z jednego adresu IP na minutę; limity są egzekwowane atomowo przez Durable Objects.
 
 ## Syntetyczny test webhooków
 
@@ -74,12 +74,17 @@ Runner generuje tymczasową parę kluczy RSA, podpisuje testowe żądania i uruc
 - `POST /api/link/start` — tworzy jednorazowy link OAuth dla ID Discorda, wymaga Bearer secret.
 - `POST /api/admin/migrate-kv` — migracja KV → D1; wymaga osobnego `ADMIN_API_SECRET` (nie `BOT_API_SECRET`), domyślnie wykonuje wyłącznie dry-run. Import uruchamia `?dry_run=false&preflight_id=$PREFLIGHT_ID` i wymaga ukończonego, gotowego preflightu z tej samej sesji.
 - `GET /api/link?discord_id=ID` i stronicowane `GET /api/links?limit=100&cursor=...` — zweryfikowane powiązania, wymagają Bearer secret. Synchronizator ról pobiera wszystkie strony.
+- `POST /api/link/unlink` — self-unlink; Worker wymaga zgodności `actor_id` i `discord_id`, a odłączenie w D1 atomowo planuje revoke bot-owned grantów.
+- `POST /api/role-config` — zapisuje konfigurację serwera i roli w D1; bot wywołuje go po `/config-rola`.
+- `POST /api/role-grants/ensure` — tworzy `pending_grant` wyłącznie dla aktualnego linku i aktywnej, wiarygodnej subskrypcji D1.
+- `POST /api/role-grants/prepare` i `POST /api/role-grants/claim` — planują odebranie wygasłych grantów i atomowo przejmują zadanie z lease.
+- `POST /api/role-grants/{grant_id}/complete` — zatwierdza nadanie/odebranie, blokuje niejednoznaczny grant lub planuje retry; wszystkie endpointy wymagają Bearer secret i D1.
 
 ## Ważne ograniczenia
 - Kick webhooki informują o nowych subskrypcjach, odnowieniach i prezentach. Przy prezentach korzystamy z `giftees` i wspólnego `expires_at` z payloadu; dokumentacja Kick odnotowywała zgłoszenia nieprawidłowych dat wygaśnięcia w niektórych webhookach, dlatego warto zweryfikować je na rzeczywistym koncie testowym. KV nie odtworzy automatycznie historii sprzed uruchomienia webhooków. Użytkownik może więc być aktywnym subskrybentem, ale nie być jeszcze znany lokalnej bazie. W takim przypadku API zwraca `unknown`, a bot nie zmienia jego roli.
 - Bot odbiera rolę tylko wtedy, gdy istnieje zapis subskrypcji z poprawną datą wygaśnięcia, która już minęła. Błąd API, brak rekordu lub niepoprawna data nie powodują odebrania roli.
 - W trybie KV webhook prezentów obsługuje maksymalnie 200 odbiorców na event (HTTP 413 powyżej limitu, bez częściowych zapisów); po przełączeniu na D1 limit wynosi 500.
-- Bot nie wykonuje automatycznego sprzątania ról osobom bez połączonego konta Kick. Takie role nie są zdejmowane tylko dlatego, że użytkownik nie ma powiązania OAuth.
+- W trybie KV nie ma trwałego rejestru własności ról, więc synchronizacja ról jest wyłączona. W trybie D1 jawne odłączenie konta i przepięcie na inną tożsamość planują odebranie wyłącznie wcześniej potwierdzonych grantów bota; role bez wpisu `active` w ledgerze pozostają nietknięte. Rola subskrybenta powinna być dedykowana botowi i nie może być ręcznie współdzielona.
 - Po wdrożeniu sprawdź testowym kontem, czy Kick wysyła webhooki do ustawionego adresu oraz czy odpowiedź rejestracji eventów jest sukcesem. Gdy mapa ID subskrypcji nie istnieje, Worker ma ograniczony 12-godzinny bootstrap dla poprawnie podpisanych eventów przypiętego kanału; po rejestracji obowiązuje 12-godzinna tolerancja dla starych ID, a następnie ścisła allowlista. Rejestrację `POST /register-events` wykonuje administrator świadomie, nie automatycznie. Nie da się potwierdzić rzeczywistego działania integracji bez Twoich sekretów, konfiguracji Kick Developer i uprawnień serwera.
 - Nie commituj `.env`, tokenów OAuth ani sekretów. Jeśli wcześniejsze sekrety były publiczne, wygeneruj nowe.
 
@@ -89,7 +94,7 @@ Runner generuje tymczasową parę kluczy RSA, podpisuje testowe żądania i uruc
 Backend v2 przechowuje powiązania, subskrypcje i webhooki w D1, a autorytatywne tokeny właściciela w SQLite Durable Object. Przy pierwszym użyciu Worker atomowo importuje istniejący zapis `ljay:tokens` z KV, więc **samo przełączenie magazynu tokenów nie wymaga ponownej autoryzacji Kick**. KV pozostaje kopią legacy tylko do jednorazowego importu; rotacja tokenów nie zapisuje już do eventual-consistent KV.
 
 Szczegółowa, bezpieczna procedura znajduje się w [docs/backend-v2-migration.md](docs/backend-v2-migration.md). Najważniejsze:
-- skonfiguruj binding D1 (`DB`) i zastosuj migracje `0001` → `0002` → `0003` → `0004` → `0005` → `0006` → `0007` → `0008`; migracja `0008` dodaje jawne `legacy_unknown` dla rekordów bez wiarygodnego źródła.
+- skonfiguruj binding D1 (`DB`) i zastosuj migracje `0001` → `0002` → `0003` → `0004` → `0005` → `0006` → `0007` → `0008` → `0009`; migracja `0008` dodaje jawne `legacy_unknown` dla rekordów bez wiarygodnego źródła, a `0009` tworzy rejestr własności ról Discord i trwałą kolejkę ich nadawania/odbierania. Migracja `0009` jest przygotowana na branchu `feature/role-grant-ledger`; nie stosuj jej produkcyjnie, dopóki obsługa ledger/reconciler nie zostanie ukończona i osobno zatwierdzona.
 - instalacja obsługuje jeden kanał Kick i jeden serwer Discord;
 - rozpocznij od osobnego wdrożenia przygotowawczego opisanego w runbooku: `D1_ENABLED = "false"`, `MIGRATION_WRITE_FREEZE = "false"`, komplet zweryfikowanych bindingów KV/D1/DO i migracja klasy Durable Object `v1`; to wdrożenie nie przełącza danych;
 - po wdrożeniu przygotowawczym odczekaj co najmniej 10 minut od utworzenia ostatniego linku OAuth przez poprzednią wersję albo unieważnij te linki i wygeneruj ponownie; stare jednorazowe stany OAuth nie są automatycznie przenoszone do DO;

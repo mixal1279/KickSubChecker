@@ -130,6 +130,9 @@ function utworzEnv(backend, { linkCount = 1, mutateD1AfterFirstPage = false, leg
                 return null;
               },
               async all() {
+                if (sql.includes('FROM guild_configs')) {
+                  return { success: true, results: [{ guild_id: '12345678901234567', subscriber_role_id: '44556677889900112' }] };
+                }
                 const after = String(args[1] || '');
                 const limit = Number(args[2] || 1000);
                 const page = links
@@ -151,7 +154,7 @@ function utworzEnv(backend, { linkCount = 1, mutateD1AfterFirstPage = false, leg
           },
         };
       },
-      async batch() { return []; },
+      async batch(statements) { return statements.map(() => ({ success: true, meta: { changes: 1 } })); },
     };
   }
   return env;
@@ -188,6 +191,86 @@ async function getAllLinks(backend, options = {}) {
   } while (cursor);
   return { status, body: { links }, pages };
 }
+
+test('endpointy ledgeru wymagają Bearer secret, D1 i poprawnych metod oraz payloadów', async () => {
+  const env = utworzEnv('d1');
+  const unauthorized = await worker.fetch(new Request('https://worker.test/api/role-grants/claim', {
+    method: 'POST',
+  }), env);
+  assert.equal(unauthorized.status, 401);
+
+  const claimGet = await worker.fetch(new Request('https://worker.test/api/role-grants/claim', {
+    headers: { Authorization: 'Bearer contract-test-secret' },
+  }), env);
+  assert.equal(claimGet.status, 405);
+
+  const claim = await worker.fetch(new Request('https://worker.test/api/role-grants/claim', {
+    method: 'POST', headers: { Authorization: 'Bearer contract-test-secret' },
+  }), env);
+  assert.equal(claim.status, 200);
+  assert.deepEqual(await claim.json(), { job: null });
+
+  const ensure = await worker.fetch(new Request('https://worker.test/api/role-grants/ensure', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer contract-test-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ discord_id: discordId, kick_user_id: kickUserId }),
+  }), env);
+  assert.equal(ensure.status, 200);
+  assert.equal((await ensure.json()).created, false);
+
+  const invalidEnsure = await worker.fetch(new Request('https://worker.test/api/role-grants/ensure', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer contract-test-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ discord_id: 'not-a-snowflake', kick_user_id: kickUserId }),
+  }), env);
+  assert.equal(invalidEnsure.status, 400);
+
+  const prepare = await worker.fetch(new Request('https://worker.test/api/role-grants/prepare', {
+    method: 'POST', headers: { Authorization: 'Bearer contract-test-secret' },
+  }), env);
+  assert.equal(prepare.status, 200);
+  assert.equal((await prepare.json()).success, true);
+
+  const staleCompletion = await worker.fetch(new Request(
+    'https://worker.test/api/role-grants/123e4567-e89b-12d3-a456-426614174000/complete',
+    {
+      method: 'POST',
+      headers: { Authorization: 'Bearer contract-test-secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        lease_token: '223e4567-e89b-12d3-a456-426614174000',
+        action: 'granted',
+      }),
+    },
+  ), env);
+  assert.equal(staleCompletion.status, 409);
+
+  const selfUnlink = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer contract-test-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ discord_id: discordId, actor_id: discordId }),
+  }), env);
+  assert.equal(selfUnlink.status, 200);
+  assert.deepEqual(await selfUnlink.json(), { success: true, role_revocation_scheduled: true });
+
+  const otherUnlink = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer contract-test-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ discord_id: discordId, actor_id: '223456789012345678' }),
+  }), env);
+  assert.equal(otherUnlink.status, 403);
+
+  const roleConfig = await worker.fetch(new Request('https://worker.test/api/role-config', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer contract-test-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      guild_id: '12345678901234567',
+      role_id: '44556677889900112',
+      actor_id: discordId,
+    }),
+  }), env);
+  assert.equal(roleConfig.status, 200);
+  assert.deepEqual(await roleConfig.json(), { success: true });
+});
 
 test('kontrakt /api/check jest zgodny między KV i D1', async () => {
   const kv = await getJson('kv', `/api/check?user_id=${kickUserId}&username=ParityUser`);
