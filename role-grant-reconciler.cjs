@@ -5,7 +5,6 @@ function discordCode(error) {
 }
 function isUnknownMember(error) { return discordCode(error) === 10007; }
 function isUnknownRole(error) { return discordCode(error) === 10011; }
-function isUnknownGuild(error) { return discordCode(error) === 10004; }
 
 function createRoleGrantReconciler({
   client, loadConfig, workerRequest, checkSub, manageRolesPermission,
@@ -53,20 +52,7 @@ function createRoleGrantReconciler({
     let guild;
     let role;
     let member;
-    try {
-      guild = await client.guilds.fetch(job.guild_id);
-    } catch (error) {
-      if (isUnknownGuild(error) && job.status === 'pending_revoke') {
-        await complete(job, 'revoked');
-        stats.removed++;
-        return;
-      }
-      if (isUnknownGuild(error) && job.status === 'pending_grant') {
-        await complete(job, 'blocked', { reason: 'Discord guild is no longer available to the bot.' });
-        return;
-      }
-      throw error;
-    }
+    guild = await client.guilds.fetch(job.guild_id);
 
     try {
       role = await guild.roles.fetch(job.role_id);
@@ -126,13 +112,14 @@ function createRoleGrantReconciler({
       try {
         await member.roles.add(job.role_id, 'KickSubChecker: verified Kick subscription grant');
       } catch (mutationError) {
-        // The Discord request may have succeeded while its response was lost.
-        // We fetched the member before this mutation and proved the role was absent.
+        // A rejected/ambiguous mutation cannot prove ownership. If the role is now
+        // present, preserve it as blocked rather than risk later removing a manual grant.
         try {
           const fresh = await guild.members.fetch({ user: job.discord_user_id, force: true });
-          if (!fresh.roles.cache.has(job.role_id)) {
-            await retry(job, mutationError);
-            stats.errors++;
+          if (fresh.roles.cache.has(job.role_id)) {
+            await complete(job, 'blocked', {
+              reason: 'Discord add response was not confirmed; role ownership remains ambiguous.',
+            });
             return;
           }
         } catch (verifyError) {
@@ -140,6 +127,9 @@ function createRoleGrantReconciler({
           stats.errors++;
           return;
         }
+        await retry(job, mutationError);
+        stats.errors++;
+        return;
       }
       const fresh = await guild.members.fetch({ user: job.discord_user_id, force: true });
       if (!fresh.roles.cache.has(job.role_id)) {
