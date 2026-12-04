@@ -267,10 +267,10 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
       const relinkDiscordId = noweId();
       const oldKickId = noweId();
       const newKickId = noweId();
-      const newKickName = `relink-${scenario.name}-${newKickId}`;
+      const newKickName = `relink-${scenario.name}`;
       await zapytaj(
         'INSERT INTO account_links (broadcaster_id, discord_user_id, kick_user_id, kick_username, linked_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)',
-        [broadcasterId, relinkDiscordId, oldKickId, `old-${scenario.name}-${oldKickId}`, teraz, teraz],
+        [broadcasterId, relinkDiscordId, oldKickId, `old-${scenario.name}`, teraz, teraz],
       );
       if (scenario.hasSubscription) {
         await zapytaj(
