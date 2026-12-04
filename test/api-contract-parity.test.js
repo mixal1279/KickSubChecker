@@ -225,6 +225,25 @@ test('endpointy ledgeru wymagają Bearer secret, D1 i poprawnych metod oraz payl
   }), env);
   assert.equal(invalidEnsure.status, 400);
 
+  const prepare = await worker.fetch(new Request('https://worker.test/api/role-grants/prepare', {
+    method: 'POST', headers: { Authorization: 'Bearer contract-test-secret' },
+  }), env);
+  assert.equal(prepare.status, 200);
+  assert.equal((await prepare.json()).success, true);
+
+  const staleCompletion = await worker.fetch(new Request(
+    'https://worker.test/api/role-grants/123e4567-e89b-12d3-a456-426614174000/complete',
+    {
+      method: 'POST',
+      headers: { Authorization: 'Bearer contract-test-secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        lease_token: '223e4567-e89b-12d3-a456-426614174000',
+        action: 'granted',
+      }),
+    },
+  ), env);
+  assert.equal(staleCompletion.status, 409);
+
   const roleConfig = await worker.fetch(new Request('https://worker.test/api/role-config', {
     method: 'POST',
     headers: { Authorization: 'Bearer contract-test-secret', 'Content-Type': 'application/json' },
