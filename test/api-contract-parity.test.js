@@ -154,7 +154,7 @@ function utworzEnv(backend, { linkCount = 1, mutateD1AfterFirstPage = false, leg
           },
         };
       },
-      async batch() { return []; },
+      async batch(statements) { return statements.map(() => ({ success: true, meta: { changes: 1 } })); },
     };
   }
   return env;
