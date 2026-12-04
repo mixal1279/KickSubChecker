@@ -20,6 +20,7 @@ const commandCooldowns = new CommandCooldowns({
   'sprawdz-suba': 5_000,
   'moj-status': 5_000,
   'polacz-konto': 60_000,
+  'odlacz-konto': 60_000,
   'sprawdz-teraz': 30_000,
 });
 
@@ -57,6 +58,7 @@ const commands = [
   new SlashCommandBuilder().setName('sprawdz-suba').setDescription('Sprawdza aktywną subskrypcję na kanale Kick')
     .addStringOption(o => o.setName('nick').setDescription('Nick użytkownika na Kicku').setRequired(true)),
   new SlashCommandBuilder().setName('polacz-konto').setDescription('Bezpiecznie połącz swoje konto Kick przez OAuth'),
+  new SlashCommandBuilder().setName('odlacz-konto').setDescription('Odłącz swoje zweryfikowane konto Kick i zaplanuj odebranie roli'),
   new SlashCommandBuilder().setName('moj-status').setDescription('Sprawdza status subskrypcji połączonego konta Kick'),
   new SlashCommandBuilder().setName('config-rola').setDescription('(Admin) Ustawia rolę aktywnych subskrybentów')
     .addRoleOption(o => o.setName('rola').setDescription('Rola nadawana subskrybentom').setRequired(true))
@@ -167,6 +169,18 @@ client.on('interactionCreate', async interaction => {
 ${result.url}
 
 Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania roli.`);
+    } else if (interaction.commandName === 'odlacz-konto') {
+      if (await odmowJesliCooldown(interaction)) return;
+      await interaction.deferReply({ ephemeral: true });
+      await workerRequest('/api/link/unlink', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          discord_id: interaction.user.id,
+          actor_id: interaction.user.id,
+        }),
+      });
+      await interaction.editReply('Konto Kick zostało odłączone. Jeśli KickSubChecker wcześniej nadał Ci rolę, jej odebranie zostało zapisane w kolejce i nastąpi po potwierdzeniu przez Discord.');
     } else if (interaction.commandName === 'moj-status') {
       if (await odmowJesliCooldown(interaction)) return;
       await interaction.deferReply({ ephemeral: true });
