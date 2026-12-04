@@ -143,41 +143,6 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
             continue;
           }
 
-          if (action === 'add' || action === 'remove') {
-            const latestStatus = resolveSubscriptionStatus(await withDependency('worker', () => checkSub(username, kickUserId || null)));
-            if (!isStatusStillCurrent(action, latestStatus)) {
-              logFn(`Pominięto zmianę roli dla ${username}: status subskrypcji zmienił się lub jest nieznany.`);
-              continue;
-            }
-            // Ostatni odczyt tożsamości wykonujemy bezpośrednio przed mutacją,
-            // aby ograniczyć okno wyścigu przy równoczesnym przepięciu konta Kick.
-            const currentLink = await withDependency('worker', () => workerRequest(`/api/link?discord_id=${encodeURIComponent(discordId)}`));
-            if (!isSameLinkedAccount(link, currentLink)) {
-              logFn(`Pominięto zmianę roli dla ${username}: konto Kick zostało zmienione lub odłączone podczas synchronizacji.`);
-              continue;
-            }
-            const mutation = await withDependency('discord', () => applyRoleMutation({
-              mutate: () => action === 'add'
-                ? member.roles.add(role, 'Aktywna subskrypcja Kick')
-                : member.roles.remove(role, 'Potwierdzony brak aktywnej subskrypcji Kick'),
-              fetchFreshMember: () => withDependency('discord', () => guild.members.fetch({ user: discordId, force: true })),
-              roleId: role.id,
-              desiredHasRole: action === 'add',
-            }));
-            if (mutation.status === 'unconfirmed') {
-              discordUnavailable = true;
-              stats.errors++;
-              const verificationDetail = mutation.verificationError
-                ? ` Nie udało się potwierdzić stanu: ${mutation.verificationError.message}.`
-                : ' Świeży odczyt REST nie potwierdził oczekiwanego stanu roli.';
-              logFn(`Przerwano synchronizację: wynik zmiany roli dla ${username} jest niejednoznaczny po timeoutcie.${verificationDetail}`);
-              break;
-            }
-            if (action === 'add') stats.added++;
-            else stats.removed++;
-            if (mutation.status === 'applied_after_timeout') {
-              logFn(`Discord zastosował zmianę roli dla ${username}, mimo utraconej odpowiedzi. Potwierdzono świeżym odczytem REST.`);
-            }
           } else if (status === 'unknown') {
             logFn(`Pominięto zmianę roli dla ${username}: brak wiarygodnych danych o subskrypcji.`);
           }
