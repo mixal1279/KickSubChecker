@@ -315,7 +315,7 @@ export function utworzRepozytoriumD1(db) {
         RETURNING grant_id, status
       `).bind(
         grantId, kanal, guild, discord, kick, role, teraz, teraz,
-        kanal, discord, kick, kanal, kick, teraz, kanal, kick, kanal, guild, role,
+        kanal, discord, kick, kanal, kick, teraz, kanal, guild, role,
         kanal, guild, discord, kick, role,
       ).first();
       return wynik || null;
