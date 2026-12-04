@@ -56,7 +56,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
     body: JSON.stringify(body),
   });
   try {
-    await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) }));
+    await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
   } catch (error) {
     // Older KV installations have no durable D1 role queue; retain legacy sync there.
     if (Number(error?.status) === 404) return null;
