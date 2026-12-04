@@ -273,6 +273,20 @@ test('wynik zadania roli zapisuje status i audyt tylko dla zgodnego lease/genera
   ]);
 });
 
+test('błędy Discord są redagowane przed zapisem w role_grants i audit_log', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+  await repo.zakonczZadanieRoli({
+    id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    status: 'retry', lastError: 'Bearer secret123 access_token=private-token',
+    nextRetryAtMs: 12000, teraz: 9000,
+  });
+  const batch = db.wywolania[0];
+  const metadata = JSON.parse(batch.polecenia[0].args[1]);
+  assert.equal(metadata.last_error, 'Bearer [redacted] access_token=[redacted]');
+  assert.equal(batch.polecenia[1].args[4], 'Bearer [redacted] access_token=[redacted]');
+});
+
 test('spóźniony wynik nie zapisuje audytu ani stanu bez aktywnego lease', async () => {
   const db = utworzFakeD1({ zmiany: 0 });
   const repo = utworzRepozytoriumD1(db);

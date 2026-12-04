@@ -544,7 +544,7 @@ export function utworzRepozytoriumD1(db) {
         WHERE ${warunekLease}
       `).bind(
         `role_grant.${status}`,
-        JSON.stringify({ status, operation_generation: gen, next_retry_at_ms: status === 'retry' ? retryAt : 0 }),
+        JSON.stringify({ status, operation_generation: gen, next_retry_at_ms: status === 'retry' ? retryAt : 0, last_error: errorText }),
         now, rowId, gen, lease, status, status, status,
       );
       const aktualizacja = db.prepare(`
