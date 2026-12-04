@@ -107,12 +107,26 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
       if (!claim?.claimed || typeof claim.lease_token !== 'string') continue;
       const leaseToken = claim.lease_token;
       const save = async (status, lastError = null, nextRetryAtMs = 0, leaseHoldMs = 0) => {
-        await workerRequest('/api/role-grants/result', jsonPost({
-          id, operation_generation: generation, lease_token: leaseToken,
-          status, last_error: lastError ? String(lastError).slice(0, 500) : null,
-          next_retry_at_ms: nextRetryAtMs,
-          lease_hold_ms: leaseHoldMs,
-        }));
+        try {
+          await workerRequest('/api/role-grants/result', jsonPost({
+            id, operation_generation: generation, lease_token: leaseToken,
+            status, last_error: lastError ? String(lastError).slice(0, 500) : null,
+            next_retry_at_ms: nextRetryAtMs,
+            lease_hold_ms: leaseHoldMs,
+          }));
+        } catch (error) {
+          if (Number(error?.status) === 409 && leaseHoldMs === 0) {
+            try {
+              const released = await workerRequest('/api/role-grants/release-stale', jsonPost({
+                id, operation_generation: generation, lease_token: leaseToken,
+              }));
+              if (released?.released) error.leaseReleased = true;
+            } catch {
+              // Older Workers do not expose this endpoint; the lease expires naturally.
+            }
+          }
+          throw error;
+        }
         if (status === 'retry' && leaseHoldMs > 0) scheduleWake?.(leaseHoldMs + 5_000);
       };
 
@@ -254,7 +268,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           // A newer D1 generation superseded this in-flight Discord mutation.
           // Re-read the queue from the beginning and apply the current intent immediately.
           restartQueue = true;
-          scheduleWake?.(125_000);
+          scheduleWake?.(error?.leaseReleased ? 1_000 : 125_000);
           await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) })).catch(() => {});
           logFn(`Zadanie roli #${id} zostało zastąpione nowszą generacją; kolejka zostanie ponownie odczytana.`);
           continue;
