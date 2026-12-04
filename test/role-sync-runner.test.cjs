@@ -411,7 +411,7 @@ test('429 mutation failure is persisted as retry instead of success', async () =
   assert.equal(stats.errors, 1);
   assert.equal(h.calls.results[0].status, 'retry');
   assert.ok(h.calls.results[0].next_retry_at_ms > Date.now());
-  assert.equal(h.calls.results[0].lease_hold_ms, 120000);
+  assert.equal(h.calls.results[0].lease_hold_ms, 0);
 });
 
 test('403 mutation failure is persisted as terminal failed state', async () => {
@@ -475,6 +475,7 @@ test('503 during revoke is retried and never reported as a successful removal', 
   assert.equal(h.roleSet.has('32345678901234567'), true);
   assert.equal(h.calls.results[0].status, 'retry');
   assert.ok(h.calls.results[0].next_retry_at_ms > Date.now());
+  assert.equal(h.calls.results[0].lease_hold_ms, 120000);
 });
 
 test('deleted Discord role is terminally failed instead of retried forever', async () => {
