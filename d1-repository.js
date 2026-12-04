@@ -570,7 +570,13 @@ export function utworzRepozytoriumD1(db) {
             kick_user_id = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN COALESCE(excluded.kick_user_id, subscriptions.kick_user_id) ELSE subscriptions.kick_user_id END,
             kick_username = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN excluded.kick_username ELSE subscriptions.kick_username END,
             expires_at_ms = MAX(subscriptions.expires_at_ms, excluded.expires_at_ms),
-            source = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN excluded.source ELSE subscriptions.source END,
+            source = CASE
+              WHEN excluded.expires_at_ms > subscriptions.expires_at_ms THEN excluded.source
+              WHEN excluded.expires_at_ms = subscriptions.expires_at_ms
+                AND subscriptions.source = 'legacy_unknown'
+                AND excluded.source <> 'legacy_unknown' THEN excluded.source
+              ELSE subscriptions.source
+            END,
             updated_at_ms = CASE WHEN excluded.expires_at_ms >= subscriptions.expires_at_ms THEN excluded.updated_at_ms ELSE subscriptions.updated_at_ms END
         `).bind(kanal, klucz, kickId, kanal, nick, nick, expiry, znormalizowaneZrodlo, teraz, kanal, leaseToken),
         db.prepare(`
