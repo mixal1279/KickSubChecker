@@ -228,6 +228,169 @@ export function utworzRepozytoriumD1(db) {
       wynik.forEach((element, i) => sprawdzWynik(element, `Odłączanie kont (operacja ${i + 1})`));
     },
 
+    async utworzGrantRoli({ broadcasterId, guildId, discordUserId, kickUserId, roleId }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const guild = wymagajId(guildId, 'ID serwera Discord');
+      const discord = wymagajId(discordUserId, 'ID użytkownika Discord');
+      const kick = wymagajId(kickUserId, 'ID użytkownika Kick');
+      const role = wymagajId(roleId, 'ID roli Discord');
+      const teraz = Date.now();
+      const grantId = crypto.randomUUID();
+      const wynik = await db.prepare(`
+        INSERT INTO role_grants (
+          grant_id, broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+          status, created_at_ms, updated_at_ms, next_attempt_at_ms
+        )
+        SELECT ?, ?, ?, ?, ?, ?, 'pending_grant', ?, ?, 0
+        WHERE EXISTS (
+          SELECT 1 FROM account_links
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND kick_user_id = ?
+        )
+        AND EXISTS (
+          SELECT 1 FROM subscriptions
+          WHERE broadcaster_id = ? AND kick_user_id = ?
+            AND expires_at_ms > ?
+            AND source IN ('channel.subscription.new', 'channel.subscription.renewal',
+                           'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
+        )
+        ON CONFLICT DO NOTHING
+        RETURNING grant_id, status
+      `).bind(
+        grantId, kanal, guild, discord, kick, role, teraz, teraz,
+        kanal, discord, kick, kanal, kick, teraz,
+      ).first();
+      return wynik || null;
+    },
+
+    async przejmijGrantRoli({ broadcasterId, leaseMs = 60_000 }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const czasLease = Number(leaseMs);
+      if (!Number.isSafeInteger(czasLease) || czasLease < 5_000 || czasLease > 300_000) {
+        throw new TypeError('Nieprawidłowy czas lease zadania roli.');
+      }
+      const teraz = Date.now();
+      const leaseToken = crypto.randomUUID();
+      return db.prepare(`
+        UPDATE role_grants
+        SET lease_token = ?, lease_expires_at_ms = ?, updated_at_ms = ?,
+            attempt_count = attempt_count + 1
+        WHERE grant_id = (
+          SELECT grant_id FROM role_grants
+          WHERE broadcaster_id = ?
+            AND status IN ('pending_grant', 'pending_revoke')
+            AND next_attempt_at_ms <= ?
+            AND (lease_token IS NULL OR lease_expires_at_ms IS NULL OR lease_expires_at_ms <= ?)
+          ORDER BY
+            CASE status WHEN 'pending_revoke' THEN 0 ELSE 1 END,
+            next_attempt_at_ms ASC, created_at_ms ASC
+          LIMIT 1
+        )
+        AND status IN ('pending_grant', 'pending_revoke')
+        AND next_attempt_at_ms <= ?
+        AND (lease_token IS NULL OR lease_expires_at_ms IS NULL OR lease_expires_at_ms <= ?)
+        RETURNING grant_id, broadcaster_id, guild_id, discord_user_id, kick_user_id,
+                  role_id, status, attempt_count, lease_token, lease_expires_at_ms
+      `).bind(
+        leaseToken, teraz + czasLease, teraz, kanal, teraz, teraz, teraz, teraz,
+      ).first();
+    },
+
+    async potwierdzNadanieGrantRoli({ grantId, leaseToken }) {
+      const id = typeof grantId === 'string' && grantId.length <= 64 ? grantId : '';
+      if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
+        throw new TypeError('Nieprawidłowy token lease grantu.');
+      }
+      const teraz = Date.now();
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = CASE
+              WHEN EXISTS (
+                SELECT 1 FROM account_links l
+                WHERE l.broadcaster_id = role_grants.broadcaster_id
+                  AND l.discord_user_id = role_grants.discord_user_id
+                  AND l.kick_user_id = role_grants.kick_user_id
+              )
+              AND EXISTS (
+                SELECT 1 FROM subscriptions s
+                WHERE s.broadcaster_id = role_grants.broadcaster_id
+                  AND s.kick_user_id = role_grants.kick_user_id
+                  AND s.expires_at_ms > ?
+                  AND s.source IN ('channel.subscription.new', 'channel.subscription.renewal',
+                                   'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin')
+              )
+              THEN 'active' ELSE 'pending_revoke' END,
+            granted_at_ms = ?, revoked_at_ms = NULL, updated_at_ms = ?,
+            next_attempt_at_ms = 0, last_error = NULL,
+            lease_token = NULL, lease_expires_at_ms = NULL
+        WHERE grant_id = ? AND status = 'pending_grant'
+          AND lease_token = ? AND lease_expires_at_ms > ?
+        RETURNING grant_id, status
+      `).bind(teraz, teraz, teraz, id, leaseToken, teraz).first();
+      return wynik || null;
+    },
+
+    async potwierdzOdebranieGrantRoli({ grantId, leaseToken }) {
+      const id = typeof grantId === 'string' && grantId.length <= 64 ? grantId : '';
+      if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
+        throw new TypeError('Nieprawidłowy token lease grantu.');
+      }
+      const teraz = Date.now();
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = 'revoked', revoked_at_ms = ?, updated_at_ms = ?,
+            next_attempt_at_ms = 0, last_error = NULL,
+            lease_token = NULL, lease_expires_at_ms = NULL
+        WHERE grant_id = ? AND status = 'pending_revoke'
+          AND lease_token = ? AND lease_expires_at_ms > ?
+        RETURNING grant_id, status
+      `).bind(teraz, teraz, id, leaseToken, teraz).first();
+      return wynik || null;
+    },
+
+    async zablokujNiejednoznacznyGrantRoli({ grantId, leaseToken, reason }) {
+      const id = typeof grantId === 'string' && grantId.length <= 64 ? grantId : '';
+      if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
+        throw new TypeError('Nieprawidłowy token lease grantu.');
+      }
+      const opis = typeof reason === 'string' ? reason.trim().slice(0, 500) : '';
+      const teraz = Date.now();
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = 'blocked', updated_at_ms = ?, last_error = ?,
+            lease_token = NULL, lease_expires_at_ms = NULL
+        WHERE grant_id = ? AND status = 'pending_grant'
+          AND lease_token = ? AND lease_expires_at_ms > ?
+        RETURNING grant_id, status
+      `).bind(teraz, opis || 'Ambiguous Discord role ownership', id, leaseToken, teraz).first();
+      return wynik || null;
+    },
+
+    async ponowGrantRoli({ grantId, leaseToken, error, retryAfterMs = 30_000 }) {
+      const id = typeof grantId === 'string' && grantId.length <= 64 ? grantId : '';
+      if (!id) throw new TypeError('Nieprawidłowe ID grantu.');
+      if (typeof leaseToken !== 'string' || !/^[0-9a-f-]{36}$/i.test(leaseToken)) {
+        throw new TypeError('Nieprawidłowy token lease grantu.');
+      }
+      const opoznienie = Number(retryAfterMs);
+      if (!Number.isSafeInteger(opoznienie) || opoznienie < 1_000 || opoznienie > 3_600_000) {
+        throw new TypeError('Nieprawidłowe opóźnienie ponowienia grantu.');
+      }
+      const opis = typeof error === 'string' ? error.trim().slice(0, 500) : '';
+      const teraz = Date.now();
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET next_attempt_at_ms = ?, updated_at_ms = ?, last_error = ?,
+            lease_token = NULL, lease_expires_at_ms = NULL
+        WHERE grant_id = ? AND status IN ('pending_grant', 'pending_revoke')
+          AND lease_token = ? AND lease_expires_at_ms > ?
+        RETURNING grant_id, status, next_attempt_at_ms
+      `).bind(teraz + opoznienie, teraz, opis || 'Role mutation was not confirmed', id, leaseToken, teraz).first();
+      return wynik || null;
+    },
+
     async pobierzPowiazanie({ broadcasterId, discordUserId }) {
       return db.prepare(`
         SELECT discord_user_id, kick_user_id, kick_username, linked_at_ms
