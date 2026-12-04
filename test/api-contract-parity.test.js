@@ -252,10 +252,10 @@ test('paginacja /api/links D1 nie duplikuje rekordów przy wstawieniu przed kurs
 });
 test('status inactive i expires_at zachowują zgodność dla wygasłej subskrypcji', async () => {
   const expiredAt = new Date(Date.now() - 60_000).toISOString();
-  const kv = await getJson('kv', '/api/check?username=ParityUser', {
+  const kv = await getJson('kv', `/api/check?user_id=${kickUserId}&username=ParityUser`, {
     subscriptionExpiresAt: expiredAt,
   });
-  const d1 = await getJson('d1', '/api/check?username=ParityUser', {
+  const d1 = await getJson('d1', `/api/check?user_id=${kickUserId}&username=ParityUser`, {
     subscriptionExpiresAt: expiredAt,
   });
   assert.equal(kv.status, 200);
@@ -265,12 +265,13 @@ test('status inactive i expires_at zachowują zgodność dla wygasłej subskrypc
   assert.equal(kv.body.expires_at, expiredAt);
 });
 
-test('zmiana nicku ujawnia różnicę: KV zachowuje historyczny nick, D1 rozpoznaje aktualny', async () => {
+test('zmiana nicku bez Kick User ID nie ujawnia historycznej subskrypcji', async () => {
   const kv = await getJson('kv', '/api/check?username=OldParityUser', { legacyNick: true });
   const d1 = await getJson('d1', '/api/check?username=OldParityUser', { legacyNick: true });
   assert.equal(kv.status, 200);
-  assert.equal(kv.body.status, 'active');
   assert.equal(d1.status, 200);
-  assert.equal(d1.body.status, 'unknown');
-  assert.equal(d1.body.subscribed, null);
+  assert.deepEqual(kv.body, d1.body);
+  assert.equal(kv.body.status, 'unknown');
+  assert.equal(kv.body.subscribed, null);
+  assert.equal(kv.body.expires_at, null);
 });
