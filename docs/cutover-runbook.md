@@ -271,3 +271,13 @@ Ten dokument nie stanowi zgody na cutover. Produkcyjna operacja wymaga osobnej, 
 - Migrator przypisuje `legacy_unknown` rekordom z brakującym, pustym lub nieobsługiwanym polem `source`. Nie przypisuje im `admin` bez dowodu.
 - Zdarzenia webhook nadal akceptują wyłącznie rzeczywiste typy eventów; `legacy_unknown` nie jest dozwolonym źródłem webhooka ani nowej subskrypcji.
 - Migracja `0008` nie została zastosowana na produkcyjnej D1. Produkcyjny cutover pozostaje NO-GO i wymaga osobnej zgody.
+
+
+### Aktualizacja 2026-12-04 — jawne źródło `legacy_unknown`
+
+- Dodano migrację `0008_legacy_unknown_subscription_source.sql`; przebudowuje tabelę `subscriptions`, zachowuje rekordy i odtwarza wszystkie trzy indeksy, w tym indeks częściowy po Kick User ID.
+- Migrator przypisuje brakującemu, pustemu lub nieobsługiwanemu `source` wartość `legacy_unknown`; nie dopisuje `admin` bez dowodu. `legacy_unknown` nie jest dozwolony dla nowych webhooków.
+- Test repozytorium obejmuje aliasy legacy oraz brakujące/nieznane źródła. Test integracyjny na dedykowanej testowej D1 stosuje migrację 0008 idempotentnie przed uruchomieniem handlera i potwierdza, że dwa rekordy bez `source` trafiają do `legacy_unknown`, a zero do `admin`.
+- CI run [#843](https://github.com/mixal1279/KickSubChecker/actions/runs/47297117957) dla SHA `5813a8841f3e7cf4ae68e96be5d31be067423ef4`: **PASS**. Node 24: 277/277 testów; Node 18.17: job PASS; syntetyczne webhooki, `npm audit` i testy Durable Objects/workerd: PASS.
+- Produkcyjna D1 nadal ma schemat do `0007`; `0008` jest wyłącznie w repo i w testowej D1. Nie zastosowano jej na produkcji, nie wykonano importu, deployu ani cutoveru.
+- PR #1 pozostaje otwarty i niescalony; aktualny head `5813a8841f3e7cf4ae68e96be5d31be067423ef4`, GitHub raportuje `mergeable=true`. To nie jest zgoda na merge ani deploy.
