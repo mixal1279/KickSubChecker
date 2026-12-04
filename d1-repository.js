@@ -295,11 +295,21 @@ export function utworzRepozytoriumD1(db) {
           SELECT 1 FROM guild_configs
           WHERE broadcaster_id = ? AND guild_id = ? AND subscriber_role_id = ?
         )
+        AND NOT EXISTS (
+          SELECT 1 FROM role_grants blocked
+          WHERE blocked.broadcaster_id = ?
+            AND blocked.guild_id = ?
+            AND blocked.discord_user_id = ?
+            AND blocked.kick_user_id = ?
+            AND blocked.role_id = ?
+            AND blocked.status = 'blocked'
+        )
         ON CONFLICT DO NOTHING
         RETURNING grant_id, status
       `).bind(
         grantId, kanal, guild, discord, kick, role, teraz, teraz,
         kanal, discord, kick, kanal, kick, teraz, kanal, guild, role,
+        kanal, guild, discord, kick, role,
       ).first();
       return wynik || null;
     },
