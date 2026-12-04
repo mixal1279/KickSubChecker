@@ -1335,7 +1335,7 @@ async function handleApi(request, env) {
   if (['/api/check', '/api/link', '/api/links', '/api/role-grants'].includes(url.pathname) && request.method !== 'GET') {
     return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   }
-  if (['/api/role-grants/claim', '/api/role-grants/result', '/api/role-grants/reconcile', '/api/link/unlink'].includes(url.pathname) && request.method !== 'POST') {
+  if (['/api/role-grants/claim', '/api/role-grants/result', '/api/role-grants/reconcile', '/api/role-grants/wake', '/api/link/unlink'].includes(url.pathname) && request.method !== 'POST') {
     return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   if (url.pathname === '/api/role-grants') {
@@ -1365,6 +1365,29 @@ async function handleApi(request, env) {
       broadcasterId: await pobierzBroadcasterId(env),
     });
     return json({ reconciled: true, changed });
+  }
+  if (url.pathname === '/api/role-grants/wake') {
+    if (zapisyZamrozone(env)) return json({ error: 'migration_write_freeze' }, 503, { 'Retry-After': '120' });
+    const contentType = request.headers.get('Content-Type') || '';
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(contentType)) return json({ error: 'content_type_must_be_json' }, 415);
+    let rawBody;
+    try { rawBody = await odczytajBodyZLimitem(request, 1024); } catch { return json({ error: 'invalid_request_body' }, 400); }
+    if (rawBody === null) return json({ error: 'payload_too_large' }, 413);
+    let body;
+    try { body = JSON.parse(rawBody); } catch { return json({ error: 'invalid_json' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some((key) => !['guild_id', 'discord_id'].includes(key))
+      || typeof body.guild_id !== 'string' || !/^\d{17,20}$/.test(body.guild_id)
+      || typeof body.discord_id !== 'string' || !/^\d{17,20}$/.test(body.discord_id)) {
+      return json({ error: 'invalid_request_body' }, 400);
+    }
+    const repo = repozytorium(env);
+    if (!repo) return json({ error: 'role_grants_unavailable' }, 404);
+    const woken = await repo.obudzZadaniaRoli({
+      broadcasterId: await pobierzBroadcasterId(env),
+      guildId: body.guild_id, discordUserId: body.discord_id,
+    });
+    return json({ woken });
   }
   if (url.pathname === '/api/role-grants/claim') {
     if (zapisyZamrozone(env)) return json({ error: 'migration_write_freeze' }, 503, { 'Retry-After': '120' });
