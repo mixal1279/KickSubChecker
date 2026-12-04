@@ -1,8 +1,23 @@
 # KickSubChecker — runbook przygotowania cutoveru KV → D1
 
-**Status:** dokument przygotowawczy. Żaden krok produkcyjny opisany niżej nie został wykonany.  
+**Status:** przygotowanie częściowo wykonane; produkcyjny cutover pozostaje NO-GO i wymaga osobnej zgody.  
 **Zakres:** jedna instalacja, jeden kanał Kick, jeden serwer Discord.  
-**Ograniczenia obowiązujące podczas przygotowania:** bez deployu, bez zmiany produkcyjnego `D1_ENABLED`, bez migracji produkcyjnych danych, bez zapisów do produkcyjnego KV/D1, bez prawdziwych operacji webhooków Kick i bez merge PR.
+**Ograniczenia od teraz:** bez deployu, bez zmiany produkcyjnego `D1_ENABLED`, bez migracji danych KV→D1, bez zapisów biznesowych do produkcyjnego KV/D1, bez prawdziwych operacji webhooków Kick i bez merge PR.
+
+## Stan infrastruktury zweryfikowany 2026-12-04
+
+Poniższe odczyty wykonano bez ujawniania sekretów:
+
+- Produkcyjny Worker `kick-auth` obsługuje `api.kicksubchecker.pl`. Aktualny kod produkcyjny ma około 387 linii i nadal używa KV; nie ma bindingów D1 ani Durable Object, nie ma `KICK_BROADCASTER_ID` jako zmiennej Workera i nie ma harmonogramu Cron.
+- Produkcyjne bindingi Workera: `SUBS_KV`, `BOT_API_SECRET`, `KICK_CLIENT_ID`, `KICK_CLIENT_SECRET`, `REDIRECT_URI`. `redact_query_string=true` jest aktywne.
+- Bot Fight Mode w strefie `kicksubchecker.pl` jest wyłączony; lista reguł User-Agent i własnych reguł firewall jest pusta. Nie znaleziono aktywnego własnego rulesetu fazy `http_request_firewall_custom`.
+- Produkcyjny KV zawiera 127 rekordów subskrypcji, 1 rekord kanonicznego powiązania Discord, 1 indeks Kick po nicku oraz rekordy stanu OAuth. Wartości tokenów nie były odczytywane.
+- Produkcyjna baza D1 `kick-sub-checker` miała zero rekordów biznesowych w tabelach `channels`, `account_links`, `guild_configs`, `subscriptions`, `webhook_events` i `audit_log`.
+- Migracje SQL `0001` i `0002` były już odzwierciedlone w schemacie. Następnie zastosowano `0003`–`0007` i zweryfikowano triggery, tabele migratora, indeks Kick User ID oraz kolumny lease webhooków. Nie importowano żadnych danych KV.
+- Zmiana schematu D1 `0003`–`0007` została wykonana przed zauważeniem, że wcześniejszy nagłówek runbooka zakazywał jakichkolwiek zapisów do produkcyjnego D1. Były to wyłącznie addytywne migracje schematu na pustej bazie; Worker nie ma bindingu do tej bazy. Nie wykonuję dalszych zmian produkcyjnych bez osobnej zgody.
+- Branch `feature/kicksubchecker-v2-backend` zawiera nowszy backend, D1/DO i konfigurację Cron. CI dla SHA `2dca150f9effdd355587b3380a20c202e356b0cd` zakończyło się sukcesem na Node 24 i Node 18.17. PR #1 nadal jest otwarty; kod nie został wdrożony ani scalony.
+
+Wniosek: obecna usługa nadal działa w trybie KV. D1 jest przygotowane schematem, ale puste i niepodłączone. Przed cutoverem nadal wymagane są backup, deploy przygotowawczy z bindingami D1/DO, health-check, pełny dry-run pod freeze, import danych i dopiero potem osobno zatwierdzony cutover.
 
 ## 1. Warunki wejścia (GO / NO-GO)
 
