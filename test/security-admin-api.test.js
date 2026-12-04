@@ -381,7 +381,7 @@ test('rejoin wake endpoint resets only grant intents for the supplied guild and 
   }), utworzRoleEnv(db));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { woken: 1 });
-  const update = db.calls.find((call) => call.type === 'run');
+  const update = db.calls.find((call) => call.type === 'run' && /UPDATE role_grants/.test(call.sql));
   assert.ok(update);
   assert.match(update.sql, /desired_state = 'grant'/);
   assert.match(update.sql, /guild_id = \\?/);
