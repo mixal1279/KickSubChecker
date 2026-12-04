@@ -1456,7 +1456,7 @@ async function handleApi(request, env) {
     const revoked = await repo.zaplanujOdebraniaWygaslychGrantow({ broadcasterId });
     return json({ success: true, scheduled_revocations: revoked });
   }
-  const grantComplete = url.pathname.match(/^\/api\/role-grants\/([0-9a-f-]{36})\/complete$/i);
+  const grantComplete = url.pathname.match(/^\/api\/role-grants\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/complete$/i);
   if (grantComplete) {
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
     const repo = repozytorium(env);
