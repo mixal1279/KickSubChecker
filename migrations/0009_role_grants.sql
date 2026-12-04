@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS role_grants (
   last_error TEXT,
 
   FOREIGN KEY (broadcaster_id)
-    REFERENCES channels(broadcaster_id) ON DELETE CASCADE,
+    REFERENCES channels(broadcaster_id) ON DELETE RESTRICT,
 
   CHECK (status IN (
     'pending_grant',
