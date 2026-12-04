@@ -70,13 +70,16 @@ test('łączenie kont jest wykonywane w jednej paczce D1', async () => {
 
   const paczka = db.wywolania.find((x) => x.typ === 'batch');
   assert.ok(paczka);
-  assert.equal(paczka.polecenia.length, 4);
+  assert.equal(paczka.polecenia.length, 5);
   assert.match(paczka.polecenia[0].sql, /DELETE FROM account_links/);
   assert.match(paczka.polecenia[1].sql, /INSERT INTO account_links/);
   assert.match(paczka.polecenia[2].sql, /UPDATE subscriptions/);
   assert.match(paczka.polecenia[2].sql, /EXISTS \(\s*SELECT 1 FROM account_links/);
   assert.match(paczka.polecenia[2].sql, /COUNT\(DISTINCT kick_user_id\)/);
-  assert.match(paczka.polecenia[3].sql, /INSERT INTO audit_log/);
+  assert.match(paczka.polecenia[3].sql, /SET kick_username = \\?, updated_at_ms = \\?/);
+  assert.match(paczka.polecenia[3].sql, /WHERE broadcaster_id = \\? AND kick_user_id = \\?/);
+  assert.deepEqual(paczka.polecenia[3].args.slice(0, 1), ['PrzykladowyNick']);
+  assert.match(paczka.polecenia[4].sql, /INSERT INTO audit_log/);
 });
 
 test('odrzuca niepoprawne ID i nick przed wykonaniem SQL', async () => {
