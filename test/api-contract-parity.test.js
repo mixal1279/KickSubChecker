@@ -244,6 +244,21 @@ test('endpointy ledgeru wymagają Bearer secret, D1 i poprawnych metod oraz payl
   ), env);
   assert.equal(staleCompletion.status, 409);
 
+  const selfUnlink = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer contract-test-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ discord_id: discordId, actor_id: discordId }),
+  }), env);
+  assert.equal(selfUnlink.status, 200);
+  assert.deepEqual(await selfUnlink.json(), { success: true, role_revocation_scheduled: true });
+
+  const otherUnlink = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer contract-test-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ discord_id: discordId, actor_id: '223456789012345678' }),
+  }), env);
+  assert.equal(otherUnlink.status, 403);
+
   const roleConfig = await worker.fetch(new Request('https://worker.test/api/role-config', {
     method: 'POST',
     headers: { Authorization: 'Bearer contract-test-secret', 'Content-Type': 'application/json' },
