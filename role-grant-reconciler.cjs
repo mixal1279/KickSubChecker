@@ -7,10 +7,10 @@ function isUnknownMember(error) { return discordCode(error) === 10007; }
 function isUnknownRole(error) { return discordCode(error) === 10011; }
 
 function createRoleGrantReconciler({
-  client, loadConfig, workerRequest, checkSub, manageRolesPermission,
+  client, loadConfig, workerRequest, manageRolesPermission,
 }) {
   if (!client || typeof loadConfig !== 'function' || typeof workerRequest !== 'function'
-    || typeof checkSub !== 'function' || manageRolesPermission == null) {
+    || manageRolesPermission == null) {
     throw new TypeError('createRoleGrantReconciler wymaga client, loadConfig, workerRequest, checkSub i manageRolesPermission.');
   }
   let running = false;
@@ -199,15 +199,13 @@ function createRoleGrantReconciler({
             continue;
           }
           stats.checked++;
-          const status = await checkSub(link.username, kickId);
-          if (status?.status === 'active') {
-            await workerRequest('/api/role-grants/ensure', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ discord_id: discordId, kick_user_id: kickId }),
-            });
-          }
-          // unknown is deliberately inert; inactive revocations are scheduled by D1 sweep.
+          // Worker checks the authoritative D1 link, subscription source and expiry.
+          // Calling ensure for every link is one request per user and never grants on unknown/inactive data.
+          await workerRequest('/api/role-grants/ensure', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ discord_id: discordId, kick_user_id: kickId }),
+          });
         }
         cursor = page.next_cursor || null;
         pageCount++;
