@@ -97,6 +97,53 @@ class AdapterD1Rest {
   }
 }
 
+async function zapewnijMigracjeLegacyUnknown(db) {
+  const tabela = await db.prepare(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'subscriptions'",
+  ).first();
+  if (typeof tabela?.sql !== 'string') throw new Error('Testowa D1 nie ma tabeli subscriptions.');
+  if (tabela.sql.includes("'legacy_unknown'")) return;
+
+  // Wyłącznie testowa baza D1 (jej ID jest sprawdzane powyżej). Odtwarza dokładnie
+  // przebudowę z migracji 0008, a kolejne uruchomienia są idempotentne.
+  await db.batch([
+    { sql: `CREATE TABLE subscriptions_new (
+      broadcaster_id TEXT NOT NULL,
+      subscriber_key TEXT NOT NULL,
+      kick_user_id TEXT,
+      kick_username TEXT NOT NULL,
+      expires_at_ms INTEGER NOT NULL,
+      source TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (broadcaster_id, subscriber_key),
+      FOREIGN KEY (broadcaster_id) REFERENCES channels(broadcaster_id) ON DELETE CASCADE,
+      CHECK (expires_at_ms > 0),
+      CHECK (source IN (
+        'channel.subscription.new',
+        'channel.subscription.renewal',
+        'channel.subscription.gifts',
+        'gift',
+        'new',
+        'renewal',
+        'admin',
+        'legacy_unknown'
+      ))
+    )` },
+    { sql: `INSERT INTO subscriptions_new (
+      broadcaster_id, subscriber_key, kick_user_id, kick_username,
+      expires_at_ms, source, updated_at_ms
+    ) SELECT
+      broadcaster_id, subscriber_key, kick_user_id, kick_username,
+      expires_at_ms, source, updated_at_ms
+    FROM subscriptions` },
+    { sql: 'DROP TABLE subscriptions' },
+    { sql: 'ALTER TABLE subscriptions_new RENAME TO subscriptions' },
+    { sql: 'CREATE INDEX IF NOT EXISTS idx_subscriptions_username ON subscriptions (broadcaster_id, kick_username COLLATE NOCASE)' },
+    { sql: 'CREATE INDEX IF NOT EXISTS idx_subscriptions_expiry ON subscriptions (broadcaster_id, expires_at_ms)' },
+    { sql: 'CREATE INDEX IF NOT EXISTS idx_subscriptions_broadcaster_user_expiry ON subscriptions (broadcaster_id, kick_user_id, expires_at_ms DESC) WHERE kick_user_id IS NOT NULL' },
+  ]);
+}
+
 function utworzKvFixture(broadcasterId, teraz) {
   const dane = new Map();
   const zapisy = [];
@@ -176,6 +223,7 @@ test('pełny handler migracji używa KV fixture i rzeczywistej testowej D1', { s
   const metadata = await zapytajCloudflare(`/d1/database/${bazaId}`);
   assert.equal(metadata.name, 'kick-sub-checker-test');
   assert.equal(metadata.jurisdiction, 'eu');
+  await zapewnijMigracjeLegacyUnknown(new AdapterD1Rest());
 
   const teraz = Date.now();
   const broadcasterId = (BigInt(teraz) * 1_000_000n + 876_543n).toString();
