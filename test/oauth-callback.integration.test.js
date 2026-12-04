@@ -655,6 +655,29 @@ test('callback KV aktualizuje nick subskrypcji po ponownym OAuth tego samego Kic
   assert.equal(env.kv.has('sub:oldnick'), false);
 });
 
+test('callback KV nie zwraca 502, gdy backfill jest chwilowo zablokowany po zapisaniu linku', async () => {
+  const env = utworzEnv();
+  env.kv.set('config:broadcaster_id', '123456789');
+  const originalGetByName = env.OAUTH_TOKENS.getByName.bind(env.OAUTH_TOKENS);
+  env.OAUTH_TOKENS.getByName = (name) => {
+    const store = originalGetByName(name);
+    if (name !== 'webhook-123456789') return store;
+    return { ...store, async zarezerwujBlokade() { return null; } };
+  };
+  const discordId = '123456789012345678';
+  const stateToken = 'StateToken_123456789012355';
+  await dodajState(env, { owner: false, discord_id: discordId, stateToken });
+  await zMockowanymFetch(async (url) => String(url).includes('/oauth/token')
+    ? odpowiedzKick({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600 })
+    : odpowiedzKick({ data: [{ user_id: '987654321', username: 'BackfillBusyUser' }] }), async () => {
+    const response = await worker.fetch(request(`/callback?code=${code}&state=${stateToken}`), env);
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /aktualizacja danych subskrypcji jest opóźniona/);
+  });
+  assert.equal(JSON.parse(env.kv.get(`link:discord:${discordId}`)).kick_user_id, '987654321');
+  assert.equal(JSON.parse(env.kv.get('link:kick-id:987654321')).discord_id, discordId);
+});
+
 test('callback KV zachowawczo blokuje kolizję nicku z legacy rekordem bez Kick ID', async () => {
   const env = utworzEnv();
   env.kv.set('config:broadcaster_id', '123456789');
