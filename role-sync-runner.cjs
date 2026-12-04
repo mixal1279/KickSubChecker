@@ -141,8 +141,6 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
             // must neither create untracked grants nor remove potentially manual roles.
             logFn(`Pominięto zmianę roli dla ${username}: trwały ledger ról nie jest jeszcze podłączony; ręczne i nieśledzone role pozostają nietknięte.`);
             continue;
-          }
-
           } else if (status === 'unknown') {
             logFn(`Pominięto zmianę roli dla ${username}: brak wiarygodnych danych o subskrypcji.`);
           }
