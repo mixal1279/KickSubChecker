@@ -33,7 +33,7 @@ function utworzFakeD1({ zmiany = 1, pierwszy = null, wiersze = [] } = {}) {
       wywolania.push({ typ: 'batch', polecenia });
       return polecenia.map((_, i) => ({
         success: true,
-        meta: { changes: 1 },
+        meta: { changes: zmiany },
         results: i === polecenia.length - 1 && pierwszy ? [pierwszy] : [],
       }));
     },

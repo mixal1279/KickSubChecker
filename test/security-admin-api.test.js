@@ -244,7 +244,7 @@ function utworzFakeRoleDb({ firstRow = null, rows = [], changes = 1 } = {}) {
     },
     async batch(statements) {
       calls.push({ type: 'batch', statements });
-      return statements.map(() => ({ success: true, meta: { changes: 1 } }));
+      return statements.map(() => ({ success: true, meta: { changes } }));
     },
   };
 }
