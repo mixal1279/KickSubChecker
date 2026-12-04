@@ -141,7 +141,7 @@ export function utworzRepozytoriumD1(db) {
           DO UPDATE SET status = 'pending_grant', desired_state = 'grant',
             operation_generation = role_grants.operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
-            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
+            updated_at_ms = excluded.updated_at_ms
           WHERE role_grants.desired_state IS NOT excluded.desired_state
         `).bind(teraz, teraz, kanal, guild, teraz),
         przygotujAudyt(db, {
@@ -184,7 +184,7 @@ export function utworzRepozytoriumD1(db) {
           DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
             operation_generation = role_grants.operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
-            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
+            updated_at_ms = excluded.updated_at_ms
         `).bind(teraz, teraz, kanal, discord),
         db.prepare('DELETE FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?').bind(kanal, discord),
         db.prepare(`
@@ -238,7 +238,7 @@ export function utworzRepozytoriumD1(db) {
           DO UPDATE SET status = 'pending_grant', desired_state = 'grant',
             operation_generation = role_grants.operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
-            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
+            updated_at_ms = excluded.updated_at_ms
         `).bind(teraz, teraz, kanal, discord, kick, teraz),
         przygotujAudyt(db, {
           broadcasterId: kanal, actorType: actorId ? 'admin' : 'discord_user',
@@ -296,7 +296,7 @@ export function utworzRepozytoriumD1(db) {
           DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
             operation_generation = role_grants.operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
-            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
+            updated_at_ms = excluded.updated_at_ms
         `).bind(teraz, teraz, kanal, discord, kick),
         db.prepare(`
           INSERT INTO audit_log
@@ -365,7 +365,7 @@ export function utworzRepozytoriumD1(db) {
           desired_state = excluded.desired_state,
           operation_generation = role_grants.operation_generation + 1,
           attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
-          lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = excluded.updated_at_ms
+          updated_at_ms = excluded.updated_at_ms
         WHERE role_grants.desired_state IS NOT excluded.desired_state
       `).bind(now, now, now, now, kanal).run();
       sprawdzWynik(wynik, 'Uzgadnianie trwałego rejestru ról');
@@ -451,7 +451,7 @@ export function utworzRepozytoriumD1(db) {
         UPDATE role_grants
         SET status = 'pending_grant', operation_generation = operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
-            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
+            updated_at_ms = ?
         WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ?
           AND desired_state = 'grant' AND status IN ('granted', 'retry')
       `).bind(now, kanal, guild, discord).run();
@@ -569,7 +569,9 @@ export function utworzRepozytoriumD1(db) {
             last_error = ?,
             granted_at_ms = CASE WHEN ? = 'granted' THEN ? ELSE granted_at_ms END,
             revoked_at_ms = CASE WHEN ? = 'revoked' THEN ? ELSE revoked_at_ms END,
-            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
+            lease_token = CASE WHEN ? > 0 AND ? = 'retry' THEN lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN ? > 0 AND ? = 'retry' THEN ? ELSE NULL END,
+            updated_at_ms = ?
         WHERE ${warunekLease}
       `).bind(
         status, status, status, retryAt, errorText,
