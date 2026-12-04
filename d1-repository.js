@@ -137,6 +137,14 @@ export function utworzRepozytoriumD1(db) {
               WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
             ) = 1
         `).bind(kick, kanal, nick, kanal, discord, kick, nick, kanal, nick),
+        // Reconnect is authoritative for the current username of this stable Kick ID.
+        // Keep expiry/source untouched; only refresh the display/search username.
+        db.prepare(`
+          UPDATE subscriptions
+          SET kick_username = ?, updated_at_ms = ?
+          WHERE broadcaster_id = ? AND kick_user_id = ?
+            AND kick_username IS NOT ?
+        `).bind(nick, teraz, kanal, kick, nick),
         przygotujAudyt(db, {
           broadcasterId: kanal, actorType: actorId ? 'admin' : 'discord_user',
           actorId: actorId || discord, action: 'account.linked',
