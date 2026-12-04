@@ -51,7 +51,7 @@ Projekt ma dwie osobne części: `KickSubChecker.cjs` to bot Discord (Node.js), 
 3. Sprawdź składnię: `npm run check`. Testy Workera uruchom przez `npm test`.
 4. Uruchom bota: `npm start`.
 5. Na serwerze Discord użyj `/config-rola` i wybierz rolę subskrybenta.
-6. Użytkownicy uruchamiają `/polacz-konto`, otwierają jednorazowy link i logują się do Kick. Nick jest pobierany bezpośrednio z autoryzowanego konta. `/moj-status` pokazuje status. `/sprawdz-suba` pozwala sprawdzić publicznie status nicku, ale nie wiąże go z użytkownikiem. Docelowa synchronizacja ról działa co 10 minut; administrator może użyć `/sprawdz-teraz`. **Na branchu `feature/role-grant-ledger` automatyczne nadawanie i odbieranie ról jest celowo wstrzymane do czasu ukończenia reconciliatora i trwałego ledgeru** — nie traktuj tego branchu jako gotowego wdrożenia. Komendy sprawdzające mają 5-sekundowy cooldown na użytkownika, `/polacz-konto` 60 sekund, a ręczna synchronizacja 30 sekund. Dodatkowo Worker ogranicza `/api/link/start` do 5 prób na konto Discord w 10 minut, a publiczny `/ljay-live` do 5 prób z jednego adresu IP na minutę; limity są egzekwowane atomowo przez Durable Objects.
+6. Użytkownicy uruchamiają `/polacz-konto`, otwierają jednorazowy link i logują się do Kick. Nick jest pobierany bezpośrednio z autoryzowanego konta. `/moj-status` pokazuje status. `/sprawdz-suba` pozwala sprawdzić publicznie status nicku, ale nie wiąże go z użytkownikiem. Docelowa synchronizacja ról działa co 10 minut; administrator może użyć `/sprawdz-teraz`. **Na branchu `feature/role-grant-ledger` synchronizacja używa eksperymentalnego D1 ledgeru i reconciliatora.** Wymaga migracji `0009`, działającego D1 i przejścia pełnych testów; nie wdrażaj tego branchu na produkcję ani nie stosuj migracji `0009` przed osobną zgodą i zielonym CI. Komendy sprawdzające mają 5-sekundowy cooldown na użytkownika, `/polacz-konto` 60 sekund, a ręczna synchronizacja 30 sekund. Dodatkowo Worker ogranicza `/api/link/start` do 5 prób na konto Discord w 10 minut, a publiczny `/ljay-live` do 5 prób z jednego adresu IP na minutę; limity są egzekwowane atomowo przez Durable Objects.
 
 ## Syntetyczny test webhooków
 
@@ -74,6 +74,10 @@ Runner generuje tymczasową parę kluczy RSA, podpisuje testowe żądania i uruc
 - `POST /api/link/start` — tworzy jednorazowy link OAuth dla ID Discorda, wymaga Bearer secret.
 - `POST /api/admin/migrate-kv` — migracja KV → D1; wymaga osobnego `ADMIN_API_SECRET` (nie `BOT_API_SECRET`), domyślnie wykonuje wyłącznie dry-run. Import uruchamia `?dry_run=false&preflight_id=$PREFLIGHT_ID` i wymaga ukończonego, gotowego preflightu z tej samej sesji.
 - `GET /api/link?discord_id=ID` i stronicowane `GET /api/links?limit=100&cursor=...` — zweryfikowane powiązania, wymagają Bearer secret. Synchronizator ról pobiera wszystkie strony.
+- `POST /api/role-config` — zapisuje konfigurację serwera i roli w D1; bot wywołuje go po `/config-rola`.
+- `POST /api/role-grants/ensure` — tworzy `pending_grant` wyłącznie dla aktualnego linku i aktywnej, wiarygodnej subskrypcji D1.
+- `POST /api/role-grants/prepare` i `POST /api/role-grants/claim` — planują odebranie wygasłych grantów i atomowo przejmują zadanie z lease.
+- `POST /api/role-grants/{grant_id}/complete` — zatwierdza nadanie/odebranie, blokuje niejednoznaczny grant lub planuje retry; wszystkie endpointy wymagają Bearer secret i D1.
 
 ## Ważne ograniczenia
 - Kick webhooki informują o nowych subskrypcjach, odnowieniach i prezentach. Przy prezentach korzystamy z `giftees` i wspólnego `expires_at` z payloadu; dokumentacja Kick odnotowywała zgłoszenia nieprawidłowych dat wygaśnięcia w niektórych webhookach, dlatego warto zweryfikować je na rzeczywistym koncie testowym. KV nie odtworzy automatycznie historii sprzed uruchomienia webhooków. Użytkownik może więc być aktywnym subskrybentem, ale nie być jeszcze znany lokalnej bazie. W takim przypadku API zwraca `unknown`, a bot nie zmienia jego roli.
