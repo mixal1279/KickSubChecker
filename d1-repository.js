@@ -525,6 +525,36 @@ export function utworzRepozytoriumD1(db) {
       return Number(wynik.meta?.changes || 0) === 1;
     },
 
+    async zwolnijStaleLeaseRoli({ broadcasterId, id, generation, leaseToken, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const rowId = Number(id);
+      const gen = Number(generation);
+      const lease = String(leaseToken || '');
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(rowId) || rowId <= 0 || !Number.isSafeInteger(gen) || gen <= 0
+        || !/^[A-Za-z0-9_-]{20,200}$/.test(lease)
+        || !Number.isSafeInteger(now) || now < 0) {
+        throw new TypeError('Nieprawidłowe dane zwolnienia przestarzałego lease.');
+      }
+      const warunek = 'broadcaster_id = ? AND id = ? AND operation_generation <> ? AND lease_token = ? AND lease_expires_at_ms > ?';
+      const audyt = db.prepare(`
+        INSERT INTO audit_log
+          (broadcaster_id, actor_type, actor_id, action, target_type, target_id, metadata_json, created_at_ms)
+        SELECT broadcaster_id, 'system', NULL, 'role_grant.stale_lease_released',
+               'role_grant', CAST(id AS TEXT),
+               json_object('stale_generation', ?, 'current_generation', operation_generation), ?
+        FROM role_grants WHERE ${warunek}
+      `).bind(gen, now, kanal, rowId, gen, lease, now);
+      const aktualizacja = db.prepare(`
+        UPDATE role_grants
+        SET lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
+        WHERE ${warunek}
+      `).bind(now, kanal, rowId, gen, lease, now);
+      const wyniki = await db.batch([audyt, aktualizacja]);
+      wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Zwolnienie przestarzałego lease (operacja ${i + 1})`));
+      return Number(wyniki[1]?.meta?.changes || 0) === 1;
+    },
+
     async zakonczZadanieRoli({ id, generation, leaseToken, status, lastError = null, nextRetryAtMs = 0, leaseHoldMs = 0, teraz = Date.now() }) {
       const rowId = Number(id);
       const gen = Number(generation);
