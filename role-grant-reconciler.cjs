@@ -26,9 +26,9 @@ function createRoleGrantReconciler({
   async function retry(job, error) {
     const attempt = Math.max(1, Number(job.attempt_count) || 1);
     const exponentialDelay = Math.min(15 * 60_000, 15_000 * (2 ** Math.min(attempt - 1, 6)));
-    const status = Number(error?.status ?? error?.statusCode ?? error?.httpStatus ?? 0);
     // discord.js exposes retryAfter in milliseconds; raw Discord API payloads
-    // expose retry_after in seconds. Respect either form, with a small safety margin.
+    // expose retry_after in seconds. The Worker client also forwards HTTP Retry-After
+    // hints from Cloudflare/Worker responses. Respect all explicit hints.
     const retryAfterMs = Number.isFinite(Number(error?.retryAfter))
       ? Number(error.retryAfter)
       : Number.isFinite(Number(error?.rawError?.retry_after))
@@ -38,7 +38,7 @@ function createRoleGrantReconciler({
           : Number.isFinite(Number(error?.headers?.['retry-after']))
             ? Number(error.headers['retry-after']) * 1000
             : null;
-    const delay = status === 429 && retryAfterMs != null
+    const delay = retryAfterMs != null
       ? Math.min(60 * 60_000, Math.max(1_000, Math.ceil(retryAfterMs + 250)))
       : exponentialDelay;
     try {
