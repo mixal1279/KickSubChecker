@@ -224,3 +224,136 @@ test('link start requires small JSON body with a string Discord ID', async () =>
     assert.deepEqual(await response.json(), { error: item.error });
   }
 });
+
+
+function utworzFakeRoleDb({ firstRow = null, rows = [], changes = 1 } = {}) {
+  const calls = [];
+  return {
+    calls,
+    prepare(sql) {
+      return {
+        bind(...args) {
+          return {
+            sql, args,
+            async first() { calls.push({ type: 'first', sql, args }); return firstRow; },
+            async all() { calls.push({ type: 'all', sql, args }); return { success: true, results: rows }; },
+            async run() { calls.push({ type: 'run', sql, args }); return { success: true, meta: { changes } }; },
+          };
+        },
+      };
+    },
+    async batch(statements) {
+      calls.push({ type: 'batch', statements });
+      return statements.map(() => ({ success: true, meta: { changes: 1 } }));
+    },
+  };
+}
+
+function utworzRoleEnv(db, overrides = {}) {
+  const env = utworzEnv({
+    D1_ENABLED: 'true',
+    DB: db,
+    BOT_API_SECRET: 'bot-secret',
+    ...overrides,
+  });
+  const original = env.OAUTH_TOKENS.getByName;
+  env.OAUTH_TOKENS.getByName = (name) => {
+    if (name.startsWith('rate-limit-')) {
+      return { async consumujLimitZadania() { return { allowed: true, retryAfterMs: 0 }; } };
+    }
+    return original(name);
+  };
+  return env;
+}
+
+test('role queue API requires bot authentication', async () => {
+  const db = utworzFakeRoleDb();
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants'), utworzRoleEnv(db, { BOT_API_SECRET: 'bot-secret' }));
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: 'unauthorized' });
+  assert.equal(db.calls.length, 0);
+});
+
+test('role queue rejects invalid pagination before D1 query', async () => {
+  const db = utworzFakeRoleDb();
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants?limit=999'), utworzRoleEnv(db));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'invalid_pagination' });
+  assert.equal(db.calls.length, 0);
+});
+
+test('role queue returns only due tasks from the configured broadcaster', async () => {
+  const task = { id: 7, guild_id: '12345678901234567', discord_user_id: '22345678901234567', kick_user_id: '98765', role_id: '32345678901234567', desired_state: 'revoke', operation_generation: 2 };
+  const db = utworzFakeRoleDb({ rows: [task] });
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants?limit=20'), utworzRoleEnv(db));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { tasks: [task], next_cursor: null });
+  assert.deepEqual(db.calls[0].args, ['123456789', Date.now() >= 0 ? db.calls[0].args[1] : 0, db.calls[0].args[2], 0, 20]);
+});
+
+test('role task claim returns a one-time lease only for a valid generation', async () => {
+  const db = utworzFakeRoleDb({ changes: 1 });
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants/claim', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 7, operation_generation: 2 }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.claimed, true);
+  assert.match(body.lease_token, /^[A-Za-z0-9_-]{20,200}$/);
+  assert.match(db.calls[0].sql, /operation_generation = \\?/);
+});
+
+test('role task result rejects replay after lease is no longer valid', async () => {
+  const db = utworzFakeRoleDb({ changes: 0 });
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants/result', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 7, operation_generation: 2, lease_token: 'abcdefghijklmnopqrstuvwx123456',
+      status: 'revoked',
+    }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { saved: false });
+});
+
+test('unlink endpoint creates durable revoke before confirming success', async () => {
+  const db = utworzFakeRoleDb({
+    firstRow: { discord_user_id: '22345678901234567', kick_user_id: '98765', kick_username: 'viewer' },
+  });
+  const response = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ discord_id: '22345678901234567' }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { unlinked: true, revoke_queued: true });
+  const batch = db.calls.find((call) => call.type === 'batch');
+  assert.ok(batch);
+  assert.equal(batch.statements.length, 3);
+  assert.match(batch.statements[0].sql, /INSERT INTO role_grants/);
+  assert.match(batch.statements[0].sql, /pending_revoke/);
+  assert.match(batch.statements[1].sql, /DELETE FROM account_links/);
+  assert.match(batch.statements[2].sql, /INSERT INTO audit_log/);
+});
+
+test('unlink endpoint refuses malformed and unauthorized targets', async () => {
+  const db = utworzFakeRoleDb();
+  const malformed = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ discord_id: 'someone-else' }),
+  }), utworzRoleEnv(db));
+  assert.equal(malformed.status, 400);
+  assert.equal(db.calls.length, 0);
+
+  const unauthorized = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ discord_id: '22345678901234567' }),
+  }), utworzRoleEnv(db));
+  assert.equal(unauthorized.status, 401);
+  assert.equal(db.calls.length, 0);
+});
