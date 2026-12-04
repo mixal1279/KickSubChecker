@@ -189,6 +189,24 @@ test('uzgadnianie tworzy intencję revoke dla braku aktywnej subskrypcji i nie u
   assert.deepEqual(db.wywolania[0].args, [2_000_000, 2_000_000, 2_000_000, 2_000_000, '12345']);
 });
 
+test('targeted reconcile is scoped to the current link, guild role and trusted subscription', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+  const changed = await repo.uzgodnijRoleSubskrybenta({
+    broadcasterId: '12345', guildId: '23456', discordUserId: '34567', teraz: 9000,
+  });
+  assert.equal(changed, 1);
+  const sql = db.wywolania[0].sql;
+  assert.match(sql, /UPDATE role_grants/);
+  assert.match(sql, /role_id = \(/);
+  assert.match(sql, /FROM guild_configs gc/);
+  assert.match(sql, /FROM account_links al/);
+  assert.match(sql, /sub\.expires_at_ms > \?/);
+  assert.match(sql, /source IN/);
+  assert.match(sql, /desired_state <> CASE WHEN EXISTS/);
+  assert.deepEqual(db.wywolania[0].args, [9000, 9000, 9000, '12345', '23456', '34567', 9000]);
+});
+
 test('wake po ponownym dołączeniu wznowi grant dla aktualnego członka i serwera', async () => {
   const db = utworzFakeD1({ zmiany: 2 });
   const repo = utworzRepozytoriumD1(db);

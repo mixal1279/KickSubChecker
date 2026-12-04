@@ -400,6 +400,35 @@ test('rejoin wake endpoint rejects extra client-controlled fields', async () => 
 });
 
 
+test('targeted role reconcile accepts only a guild and Discord member scope', async () => {
+  const db = utworzFakeRoleDb({ changes: 1 });
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants/reconcile', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ guild_id: '12345678901234567', discord_id: '22345678901234567' }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { reconciled: true, scope: 'member', changed: 1 });
+  const update = db.calls.find((call) => call.type === 'run' && /UPDATE role_grants/.test(call.sql));
+  assert.ok(update);
+  assert.match(update.sql, /role_id = \(/);
+  assert.deepEqual(update.args.slice(3, 6), ['123456789', '12345678901234567', '22345678901234567']);
+});
+
+test('targeted role reconcile rejects extra fields and malformed IDs', async () => {
+  const db = utworzFakeRoleDb();
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants/reconcile', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      guild_id: '12345678901234567', discord_id: '22345678901234567', kick_user_id: '98765',
+    }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'invalid_request_body' });
+  assert.equal(db.calls.length, 0);
+});
+
 test('per-guild role configuration is persisted through D1 and audited', async () => {
   const db = utworzFakeRoleDb();
   const response = await worker.fetch(new Request('https://worker.test/api/guild-config/role', {
