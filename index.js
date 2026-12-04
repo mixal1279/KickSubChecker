@@ -1398,10 +1398,17 @@ async function handleApi(request, env) {
       || (existingConfig && existingConfig.guild_id !== body.guild_id)) {
       return json({ error: 'different_discord_guild_already_configured' }, 409);
     }
-    await repo.ustawRole({
-      broadcasterId,
-      guildId: body.guild_id, roleId: body.role_id, actorId: body.actor_id,
-    });
+    try {
+      await repo.ustawRole({
+        broadcasterId,
+        guildId: body.guild_id, roleId: body.role_id, actorId: body.actor_id,
+      });
+    } catch (error) {
+      if (String(error.message || '').includes('innego serwera Discord')) {
+        return json({ error: 'different_discord_guild_already_configured' }, 409);
+      }
+      throw error;
+    }
     return json({ success: true });
   }
   if (url.pathname === '/api/role-grants/ensure') {
