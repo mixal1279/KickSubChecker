@@ -96,6 +96,18 @@ async function workerRequest(route, options = {}) {
     if (!response.ok) {
       const error = new Error(body.error || body.message || `Worker zwrócił HTTP ${response.status}`);
       error.status = response.status;
+      const retryAfterHeader = response.headers.get('Retry-After');
+      if (retryAfterHeader) {
+        const seconds = Number(retryAfterHeader);
+        const dateMs = Date.parse(retryAfterHeader);
+        if (Number.isFinite(seconds)) error.retryAfter = Math.max(0, seconds * 1000);
+        else if (Number.isFinite(dateMs)) error.retryAfter = Math.max(0, dateMs - Date.now());
+      }
+      if (Number.isFinite(Number(body.retry_after_ms))) {
+        error.retryAfter = Math.max(0, Number(body.retry_after_ms));
+      } else if (Number.isFinite(Number(body.retry_after))) {
+        error.retryAfter = Math.max(0, Number(body.retry_after) * 1000);
+      }
       throw error;
     }
     return body;
