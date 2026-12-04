@@ -298,8 +298,29 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
   }
 
   let syncRunning = false;
+  let durableWakeTimer = null;
+  let durableWakeAt = 0;
+  let syncRoles;
 
-  return async function syncRoles(logFn = console.log) {
+  const scheduleWake = (delayMs) => {
+    const delay = Math.max(1_000, Math.min(300_000, Number(delayMs) || 0));
+    const dueAt = Date.now() + delay;
+    if (durableWakeTimer && durableWakeAt <= dueAt) return;
+    if (durableWakeTimer) clearTimeout(durableWakeTimer);
+    durableWakeAt = dueAt;
+    durableWakeTimer = setTimeout(() => {
+      durableWakeTimer = null;
+      durableWakeAt = 0;
+      if (syncRunning) {
+        scheduleWake(5_000);
+        return;
+      }
+      syncRoles().catch((error) => console.error('Zaplanowana synchronizacja ról nie powiodła się:', error));
+    }, delay);
+    durableWakeTimer.unref?.();
+  };
+
+  syncRoles = async function syncRoles(logFn = console.log) {
     if (syncRunning) return { checked: 0, added: 0, removed: 0, errors: 0, skipped: true };
     syncRunning = true;
     const stats = { checked: 0, added: 0, removed: 0, errors: 0 };
@@ -308,7 +329,7 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
 
     try {
       const durableStats = await runDurableRoleQueue({
-        client, workerRequest, checkSub, manageRolesPermission, logFn,
+        client, workerRequest, checkSub, manageRolesPermission, logFn, scheduleWake,
       });
       if (durableStats) return durableStats;
 
@@ -502,6 +523,7 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
       syncRunning = false;
     }
   };
+  return syncRoles;
 }
 
 module.exports = { createRoleSyncRunner };
