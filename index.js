@@ -1212,21 +1212,40 @@ async function uzupelnijIdSubskrypcjiPoNickuKV(env, { broadcasterId, discordUser
     if (!await koordynator.odnówBlokade('subscriptions', lockId, 120_000)) {
       throw new Error('Utracono blokadę aktualizacji subskrypcji.');
     }
-    const [linkByDiscord, linkByKick] = await Promise.all([
+    const [linkByDiscord, linkByKick, indexedById] = await Promise.all([
       env.SUBS_KV.get(`link:discord:${discordId}`, 'json'),
       env.SUBS_KV.get(`link:kick-id:${kickId}`, 'json'),
+      env.SUBS_KV.get(`sub:user_id:${kickId}`, 'json'),
     ]);
     if (
       !linkByDiscord || String(linkByDiscord.kick_user_id || '') !== kickId
       || !linkByKick || String(linkByKick.discord_id || '') !== discordId
       || String(linkByDiscord.username || '').toLowerCase() !== kickUsername.toLowerCase()
     ) return false;
+
     const key = `sub:${kickUsername.toLowerCase()}`;
-    const old = await env.SUBS_KV.get(key, 'json');
-    if (!old || typeof old.expires_at !== 'string' || !Number.isFinite(Date.parse(old.expires_at))) return false;
-    const existingId = String(old.user_id || '');
-    if (existingId && existingId !== kickId) return false;
-    const record = { ...old, user_id: kickId };
+    const oldByName = await env.SUBS_KV.get(key, 'json');
+    if (oldByName && String(oldByName.user_id || '') && String(oldByName.user_id) !== kickId) return false;
+
+    const candidates = [oldByName, indexedById].filter((record) => (
+      record && String(record.user_id || '') === kickId
+      && typeof record.expires_at === 'string'
+      && Number.isFinite(Date.parse(record.expires_at))
+    ));
+    // A verified stable ID is authoritative when the subscriber changed nick
+    // and no canonical record exists under the new username yet.
+    const sourceRecord = candidates.sort((a, b) => Date.parse(b.expires_at) - Date.parse(a.expires_at))[0]
+      || (oldByName && !oldByName.user_id
+        && typeof oldByName.expires_at === 'string'
+        && Number.isFinite(Date.parse(oldByName.expires_at)) ? oldByName : null);
+    if (!sourceRecord) return false;
+
+    const record = {
+      ...sourceRecord,
+      user_id: kickId,
+      username: kickUsername,
+      updated_at: new Date().toISOString(),
+    };
     if (!await koordynator.odnówBlokade('subscriptions', lockId, 120_000)) {
       throw new Error('Utracono blokadę przed zapisem uzupełnienia subskrypcji.');
     }
@@ -1234,7 +1253,19 @@ async function uzupelnijIdSubskrypcjiPoNickuKV(env, { broadcasterId, discordUser
     if (!await koordynator.odnówBlokade('subscriptions', lockId, 120_000)) {
       throw new Error('Utracono blokadę przed aktualizacją indeksu subskrypcji.');
     }
-    await zapiszIndeksSubskrypcjiPoId(env, record);
+    await env.SUBS_KV.put(`sub:user_id:${kickId}`, JSON.stringify(record));
+
+    const previousUsername = String(indexedById?.username || sourceRecord.username || '').toLowerCase();
+    if (previousUsername && previousUsername !== kickUsername.toLowerCase()) {
+      const previousKey = `sub:${previousUsername}`;
+      const previousRecord = await env.SUBS_KV.get(previousKey, 'json');
+      if (previousRecord && String(previousRecord.user_id || '') === kickId) {
+        if (!await koordynator.odnówBlokade('subscriptions', lockId, 120_000)) {
+          throw new Error('Utracono blokadę przed usunięciem starego indeksu nicku subskrypcji.');
+        }
+        await env.SUBS_KV.delete(previousKey);
+      }
+    }
     return true;
   } finally {
     await koordynator.zwolnijBlokade('subscriptions', lockId).catch((error) => {
@@ -1242,7 +1273,6 @@ async function uzupelnijIdSubskrypcjiPoNickuKV(env, { broadcasterId, discordUser
     });
   }
 }
-
 async function saveSubscription(env, subscription) {
   const username = subscription.username.trim();
   const key = `sub:${username.toLowerCase()}`;
