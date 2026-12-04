@@ -253,6 +253,87 @@ export function utworzRepozytoriumD1(db) {
       wynik.forEach((element, i) => sprawdzWynik(element, `Odłączanie kont (operacja ${i + 1})`));
     },
 
+    async pobierzOczekujaceRole({ broadcasterId, limit = 50, afterId = 0, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const bezpiecznyLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 50));
+      const cursor = Number(afterId);
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(now) || now < 0) {
+        throw new TypeError('Nieprawidłowy kursor lub czas kolejki ról.');
+      }
+      const wynik = await db.prepare(`
+        SELECT id, broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+               status, desired_state, operation_generation, attempt_count, next_retry_at_ms
+        FROM role_grants
+        WHERE broadcaster_id = ?
+          AND status IN ('pending_grant', 'pending_revoke', 'retry')
+          AND next_retry_at_ms <= ?
+          AND (lease_token IS NULL OR lease_expires_at_ms <= ?)
+          AND id > ?
+        ORDER BY id LIMIT ?
+      `).bind(kanal, now, now, cursor, bezpiecznyLimit).all();
+      return wynik?.results || [];
+    },
+
+    async przejmijZadanieRoli({ id, generation, leaseToken, leaseMs = 60_000, teraz = Date.now() }) {
+      const rowId = Number(id);
+      const gen = Number(generation);
+      const lease = String(leaseToken || '');
+      const duration = Number(leaseMs);
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(rowId) || rowId <= 0 || !Number.isSafeInteger(gen) || gen <= 0
+        || !/^[A-Za-z0-9_-]{20,200}$/.test(lease)
+        || !Number.isSafeInteger(duration) || duration < 5_000 || duration > 120_000
+        || !Number.isSafeInteger(now) || now < 0) {
+        throw new TypeError('Nieprawidłowe dane przejęcia zadania roli.');
+      }
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET lease_token = ?, lease_expires_at_ms = ?, updated_at_ms = ?
+        WHERE id = ? AND operation_generation = ?
+          AND status IN ('pending_grant', 'pending_revoke', 'retry')
+          AND next_retry_at_ms <= ?
+          AND (lease_token IS NULL OR lease_expires_at_ms <= ?)
+      `).bind(lease, now + duration, now, rowId, gen, now, now).run();
+      sprawdzWynik(wynik, 'Przejęcie zadania roli');
+      return Number(wynik.meta?.changes || 0) === 1;
+    },
+
+    async zakonczZadanieRoli({ id, generation, leaseToken, status, lastError = null, nextRetryAtMs = 0, teraz = Date.now() }) {
+      const rowId = Number(id);
+      const gen = Number(generation);
+      const lease = String(leaseToken || '');
+      const dozwolone = new Set(['granted', 'revoked', 'retry', 'failed']);
+      const now = Number(teraz);
+      const retryAt = Number(nextRetryAtMs);
+      if (!Number.isSafeInteger(rowId) || rowId <= 0 || !Number.isSafeInteger(gen) || gen <= 0
+        || !/^[A-Za-z0-9_-]{20,200}$/.test(lease) || !dozwolone.has(status)
+        || !Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(retryAt) || retryAt < 0) {
+        throw new TypeError('Nieprawidłowe dane zakończenia zadania roli.');
+      }
+      const errorText = lastError == null ? null : String(lastError).slice(0, 500);
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = ?,
+            attempt_count = CASE WHEN ? IN ('retry', 'failed') THEN attempt_count + 1 ELSE attempt_count END,
+            next_retry_at_ms = CASE WHEN ? = 'retry' THEN ? ELSE 0 END,
+            last_error = ?,
+            granted_at_ms = CASE WHEN ? = 'granted' THEN ? ELSE granted_at_ms END,
+            revoked_at_ms = CASE WHEN ? = 'revoked' THEN ? ELSE revoked_at_ms END,
+            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
+        WHERE id = ? AND operation_generation = ? AND lease_token = ?
+          AND ((desired_state = 'grant' AND ? = 'granted')
+            OR (desired_state = 'revoke' AND ? = 'revoked')
+            OR ? IN ('retry', 'failed'))
+      `).bind(
+        status, status, status, retryAt, errorText,
+        status, now, status, now, now,
+        rowId, gen, lease, status, status, status,
+      ).run();
+      sprawdzWynik(wynik, 'Zakończenie zadania roli');
+      return Number(wynik.meta?.changes || 0) === 1;
+    },
+
     async pobierzPowiazanie({ broadcasterId, discordUserId }) {
       return db.prepare(`
         SELECT discord_user_id, kick_user_id, kick_username, linked_at_ms
