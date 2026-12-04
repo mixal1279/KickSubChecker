@@ -256,6 +256,10 @@ function utworzRoleEnv(db, overrides = {}) {
     BOT_API_SECRET: 'bot-secret',
     ...overrides,
   });
+  const originalKvGet = env.SUBS_KV.get.bind(env.SUBS_KV);
+  env.SUBS_KV.get = async (key) => key === 'config:broadcaster_username'
+    ? 'ljaylive'
+    : originalKvGet(key);
   const original = env.OAUTH_TOKENS.getByName;
   env.OAUTH_TOKENS.getByName = (name) => {
     if (name === 'cutover-registry') {
