@@ -887,9 +887,19 @@ async function handleRegisterEvents(request, env) {
         rejected_events: kontrola.niepoprawne,
       }, 502);
     }
+    // Zachowaj ID poprzednich rejestracji: Kick może jeszcze dostarczać
+    // webhooki ze starej subskrypcji, a endpoint GET bywa niespójny po POST.
+    const poprzednieId = await env.SUBS_KV.get('kick:webhook:subscription_ids', 'json');
     const identyfikatory = Object.fromEntries(
-      data.data.map(({ name, subscription_id }) => [name, subscription_id]),
+      OBSLUGIWANE_EVENTY_KICK.map((event) => {
+        const previous = poprzednieId?.[event];
+        const ids = Array.isArray(previous) ? previous : typeof previous === 'string' ? [previous] : [];
+        return [event, [...new Set(ids.filter((id) => typeof id === 'string' && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)))];
+      }),
     );
+    for (const { name, subscription_id } of data.data) {
+      if (!identyfikatory[name].includes(subscription_id)) identyfikatory[name].push(subscription_id);
+    }
     await env.SUBS_KV.put('kick:webhook:subscription_ids', JSON.stringify(identyfikatory));
     // Zachowujemy krótki okres przejściowy dla wcześniej zarejestrowanych
     // webhooków, których ID nie było zapisane w starej wersji KV.
