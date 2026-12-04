@@ -35,8 +35,8 @@ function createRoleGrantReconciler({
   }
 
   async function processJob(job, config, stats, logFn) {
-    if (!job || !/^[0-9a-f-]{36}$/i.test(String(job.grant_id || ''))
-      || !/^[0-9a-f-]{36}$/i.test(String(job.lease_token || ''))
+    if (!job || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(job.grant_id || ''))
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(job.lease_token || ''))
       || !/^\d{17,20}$/.test(String(job.guild_id || ''))
       || !/^\d{17,20}$/.test(String(job.discord_user_id || ''))
       || !/^\d{17,20}$/.test(String(job.role_id || ''))
