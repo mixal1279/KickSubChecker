@@ -286,6 +286,12 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja i CASCADE', {
     assert.equal(grantAfterRelink.results?.[0]?.status, 'blocked');
     assert.equal(grantAfterRelink.results?.[0]?.lease_token, null);
     assert.equal(grantAfterRelink.results?.[0]?.lease_expires_at_ms, null);
+
+    // Przywracamy fixture, aby pozostałe scenariusze integracyjne nadal badały pierwotny link.
+    await repoD1.polaczKonto({
+      broadcasterId, discordUserId: discordId, kickUserId: kickId,
+      kickUsername: 'integration-user', actorId: discordId,
+    });
     const concurrentEventId = `concurrent-${crypto.randomUUID()}`;
     const rownolegle = await Promise.all([
       repoD1.przejmijWebhook({
