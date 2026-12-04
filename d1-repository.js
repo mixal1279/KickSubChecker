@@ -363,6 +363,24 @@ export function utworzRepozytoriumD1(db) {
       return Number(wynik.meta?.changes || 0);
     },
 
+    async obudzZadaniaRoli({ broadcasterId, guildId, discordUserId, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const guild = wymagajId(guildId, 'ID serwera Discord');
+      const discord = wymagajId(discordUserId, 'ID użytkownika Discord');
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(now) || now < 0) throw new TypeError('Nieprawidłowy czas wznowienia zadania roli.');
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = 'pending_grant', operation_generation = operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
+        WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ?
+          AND desired_state = 'grant' AND status IN ('granted', 'retry')
+      `).bind(now, kanal, guild, discord).run();
+      sprawdzWynik(wynik, 'Wznowienie grantów po ponownym dołączeniu użytkownika');
+      return Number(wynik.meta?.changes || 0);
+    },
+
     async pobierzOczekujaceRole({ broadcasterId, limit = 50, afterId = 0, teraz = Date.now() }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const bezpiecznyLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 50));
