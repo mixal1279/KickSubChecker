@@ -103,13 +103,25 @@ test('synchronizacja pobiera wszystkie strony powiązań bez pomijania kont', as
   assert.equal(h.calls.worker.filter((route) => route.startsWith('/api/links')).length, 2);
 });
 
-test('orkiestracja nadaje rolę po aktywnym statusie i ponownym potwierdzeniu konta', async () => {
+test('legacy runner nie nadaje nieśledzonej roli przed wdrożeniem ledgeru', async () => {
   const h = makeHarness();
   const stats = await h.run(() => {});
-  assert.deepEqual(stats, { checked: 1, added: 1, removed: 0, errors: 0 });
+  assert.deepEqual(stats, { checked: 1, added: 0, removed: 0, errors: 0 });
+  assert.equal(h.roleSet.has('subscriber-role'), false);
+  assert.equal(h.calls.checks, 1);
+});
+
+test('legacy runner nigdy nie usuwa istniejącej roli przy inactive bez potwierdzonego ledgeru', async () => {
+  const h = makeHarness({
+    initialRoles: ['subscriber-role'],
+    statuses: [{ status: 'inactive' }],
+  });
+  const messages = [];
+  const stats = await h.run((message) => messages.push(message));
+  assert.deepEqual(stats, { checked: 1, added: 0, removed: 0, errors: 0 });
+  assert.equal(h.calls.removes, 0);
   assert.equal(h.roleSet.has('subscriber-role'), true);
-  assert.equal(h.calls.checks, 2);
-  assert.ok(h.calls.worker.some((route) => route === '/api/link?discord_id=12345678901234567'));
+  assert.ok(messages.some((message) => message.includes('trwały ledger ról nie jest jeszcze podłączony')));
 });
 
 test('błąd 403 mutacji roli jest raportowany jako Discord, nie Worker', async () => {
@@ -132,7 +144,7 @@ test('orkiestracja nie odbiera roli przy nieznanym statusie', async () => {
   assert.equal(h.roleSet.has('subscriber-role'), true);
 });
 
-test('zmiana konta Kick przed mutacją blokuje nadanie roli', async () => {
+test('legacy runner pozostaje fail-closed także przy zmianie konta Kick', async () => {
   const h = makeHarness({
     currentLink: { discord_id: '12345678901234567', username: 'viewer', kick_user_id: '11111' },
   });
@@ -142,7 +154,7 @@ test('zmiana konta Kick przed mutacją blokuje nadanie roli', async () => {
   assert.equal(h.roleSet.has('subscriber-role'), false);
 });
 
-test('status, który zmienił się przed mutacją, blokuje nadanie roli', async () => {
+test('legacy runner nie wykonuje mutacji nawet gdy status zmienia się w trakcie cyklu', async () => {
   const h = makeHarness({ statuses: [{ status: 'active' }, { status: 'inactive' }] });
   const stats = await h.run(() => {});
   assert.equal(stats.added, 0);
@@ -150,7 +162,7 @@ test('status, który zmienił się przed mutacją, blokuje nadanie roli', async 
   assert.equal(h.roleSet.has('subscriber-role'), false);
 });
 
-test('zmiana konta podczas ostatniego sprawdzenia subskrypcji blokuje nadanie roli', async () => {
+test('legacy runner nie polega na snapshotach kont do zarządzania nieśledzoną rolą', async () => {
   const h = makeHarness({
     currentLink: (checks) => checks >= 2
       ? { discord_id: '12345678901234567', username: 'viewer', kick_user_id: '11111' }
