@@ -104,27 +104,29 @@ test('odłączenie zachowuje ledger i nie usuwa niepotwierdzonych grantów', asy
 });
 
 test('tworzenie grantu wymaga aktualnego linku i aktywnej subskrypcji po stabilnym Kick ID', async () => {
-  const db = utworzFakeD1({ pierwszy: { grant_id: 'grant-1', status: 'pending_grant' } });
+  const db = utworzFakeD1({ pierwszy: { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'pending_grant' } });
   const repo = utworzRepozytoriumD1(db);
   const grant = await repo.utworzGrantRoli({
     broadcasterId: '12345', guildId: '23456', discordUserId: '34567',
     kickUserId: '45678', roleId: '56789',
   });
-  assert.deepEqual(grant, { grant_id: 'grant-1', status: 'pending_grant' });
+  assert.deepEqual(grant, { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'pending_grant' });
   assert.match(db.wywolania[0].sql, /INSERT INTO role_grants/);
   assert.match(db.wywolania[0].sql, /EXISTS \([\s\S]*FROM account_links/);
   assert.match(db.wywolania[0].sql, /EXISTS \([\s\S]*FROM subscriptions/);
   assert.match(db.wywolania[0].sql, /expires_at_ms > \?/);
+  assert.match(db.wywolania[0].sql, /FROM guild_configs/);
+  assert.match(db.wywolania[0].sql, /subscriber_role_id = \?/);
   assert.match(db.wywolania[0].sql, /ON CONFLICT DO NOTHING/);
   assert.match(db.wywolania[0].sql, /RETURNING grant_id, status/);
   assert.deepEqual(db.wywolania[0].args.slice(1, 6), ['12345', '23456', '34567', '45678', '56789']);
 });
 
 test('claim grantu używa atomowego UPDATE RETURNING i wygasającego lease', async () => {
-  const db = utworzFakeD1({ pierwszy: { grant_id: 'grant-1', status: 'pending_revoke' } });
+  const db = utworzFakeD1({ pierwszy: { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'pending_revoke' } });
   const repo = utworzRepozytoriumD1(db);
   const job = await repo.przejmijGrantRoli({ broadcasterId: '12345', leaseMs: 30_000 });
-  assert.deepEqual(job, { grant_id: 'grant-1', status: 'pending_revoke' });
+  assert.deepEqual(job, { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'pending_revoke' });
   const sql = db.wywolania[0].sql;
   assert.match(sql, /UPDATE role_grants/);
   assert.match(sql, /SELECT grant_id FROM role_grants/);
@@ -132,32 +134,34 @@ test('claim grantu używa atomowego UPDATE RETURNING i wygasającego lease', asy
   assert.match(sql, /attempt_count = attempt_count \+ 1/);
   assert.match(sql, /ORDER BY[\s\S]*pending_revoke/);
   assert.match(sql, /RETURNING grant_id[\s\S]*lease_token/);
-  assert.throws(() => repo.przejmijGrantRoli({ broadcasterId: '12345', leaseMs: 1000 }), /lease/);
+  await assert.rejects(repo.przejmijGrantRoli({ broadcasterId: '12345', leaseMs: 1000 }), /lease/);
 });
 
 test('zatwierdzenie nadania jest fenced i ponownie sprawdza aktualny link oraz subskrypcję', async () => {
-  const db = utworzFakeD1({ pierwszy: { grant_id: 'grant-1', status: 'active' } });
+  const db = utworzFakeD1({ pierwszy: { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'active' } });
   const repo = utworzRepozytoriumD1(db);
   await repo.potwierdzNadanieGrantRoli({
-    grantId: 'grant-1', leaseToken: '123e4567-e89b-12d3-a456-426614174000',
+    grantId: '123e4567-e89b-12d3-a456-426614174000', leaseToken: '123e4567-e89b-12d3-a456-426614174000',
   });
   const sql = db.wywolania[0].sql;
   assert.match(sql, /WHEN EXISTS \([\s\S]*FROM account_links/);
   assert.match(sql, /THEN 'active' ELSE 'pending_revoke'/);
   assert.match(sql, /FROM subscriptions/);
+  assert.match(sql, /FROM guild_configs g/);
+  assert.match(sql, /subscriber_role_id = role_grants\.role_id/);
   assert.match(sql, /lease_token = \? AND lease_expires_at_ms > \?/);
   assert.match(sql, /RETURNING grant_id, status/);
 });
 
 test('potwierdzenie odebrania i blokowanie niejednoznacznego grantu wymagają aktualnego lease', async () => {
-  const db = utworzFakeD1({ pierwszy: { grant_id: 'grant-1', status: 'revoked' } });
+  const db = utworzFakeD1({ pierwszy: { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'revoked' } });
   const repo = utworzRepozytoriumD1(db);
   const token = '123e4567-e89b-12d3-a456-426614174000';
-  await repo.potwierdzOdebranieGrantRoli({ grantId: 'grant-1', leaseToken: token });
+  await repo.potwierdzOdebranieGrantRoli({ grantId: '123e4567-e89b-12d3-a456-426614174000', leaseToken: token });
   assert.match(db.wywolania[0].sql, /status = 'pending_revoke'/);
   assert.match(db.wywolania[0].sql, /lease_token = \? AND lease_expires_at_ms > \?/);
   await repo.zablokujNiejednoznacznyGrantRoli({
-    grantId: 'grant-1', leaseToken: token, reason: 'Role existed before grant',
+    grantId: '123e4567-e89b-12d3-a456-426614174000', leaseToken: token, reason: 'Role existed before grant',
   });
   assert.match(db.wywolania[1].sql, /status = 'pending_grant'/);
   assert.match(db.wywolania[1].sql, /status = 'blocked'/);
@@ -165,17 +169,17 @@ test('potwierdzenie odebrania i blokowanie niejednoznacznego grantu wymagają ak
 });
 
 test('retry grantu zachowuje status, zapisuje backoff i odrzuca przeterminowany lease', async () => {
-  const db = utworzFakeD1({ pierwszy: { grant_id: 'grant-1', status: 'pending_revoke' } });
+  const db = utworzFakeD1({ pierwszy: { grant_id: '123e4567-e89b-12d3-a456-426614174000', status: 'pending_revoke' } });
   const repo = utworzRepozytoriumD1(db);
   await repo.ponowGrantRoli({
-    grantId: 'grant-1', leaseToken: '123e4567-e89b-12d3-a456-426614174000',
+    grantId: '123e4567-e89b-12d3-a456-426614174000', leaseToken: '123e4567-e89b-12d3-a456-426614174000',
     error: 'Discord unavailable', retryAfterMs: 60_000,
   });
   assert.match(db.wywolania[0].sql, /status IN \('pending_grant', 'pending_revoke'\)/);
   assert.match(db.wywolania[0].sql, /next_attempt_at_ms = \?/);
   assert.match(db.wywolania[0].sql, /lease_token = \? AND lease_expires_at_ms > \?/);
   await assert.rejects(repo.ponowGrantRoli({
-    grantId: 'grant-1', leaseToken: '123e4567-e89b-12d3-a456-426614174000',
+    grantId: '123e4567-e89b-12d3-a456-426614174000', leaseToken: '123e4567-e89b-12d3-a456-426614174000',
     retryAfterMs: 0,
   }), /opóźnienie/);
 });
