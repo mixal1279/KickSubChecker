@@ -264,6 +264,7 @@ export function utworzRepozytoriumD1(db) {
         }),
       ]);
       wynik.forEach((element, i) => sprawdzWynik(element, `Odłączanie kont (operacja ${i + 1})`));
+      return Number(wynik[2]?.meta?.changes || 0) > 0;
     },
 
     async utworzGrantRoli({ broadcasterId, guildId, discordUserId, kickUserId, roleId }) {
