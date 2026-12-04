@@ -9,7 +9,7 @@ const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
-const { createRoleSyncRunner } = require('./role-sync-runner.cjs');
+const { createRoleGrantReconciler } = require('./role-grant-reconciler.cjs');
 const { CommandCooldowns } = require('./command-cooldowns.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
@@ -125,7 +125,7 @@ async function getLinkedAccounts() {
   return response;
 }
 
-const syncRoles = createRoleSyncRunner({
+const syncRoles = createRoleGrantReconciler({
   client,
   loadConfig,
   workerRequest,
@@ -197,8 +197,17 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
       if (obecna.guildId && obecna.guildId !== interaction.guildId) {
         await interaction.reply({ content: 'Bot jest już przypisany do innego serwera Discord.', ephemeral: true }); return;
       }
+      await workerRequest('/api/role-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          guild_id: interaction.guildId,
+          role_id: role.id,
+          actor_id: interaction.user.id,
+        }),
+      });
       saveConfig({ ...obecna, guildId: interaction.guildId, roleId: role.id });
-      await interaction.reply({ content: `Rola **${role.name}** została zapisana. Automatyczne zmiany ról są tymczasowo wstrzymane do czasu wdrożenia trwałego ledgeru.`, ephemeral: true });
+      await interaction.reply({ content: `Rola **${role.name}** została zapisana w konfiguracji Workera i bota. Zmiana jest gotowa do obsługi przez trwały ledger.`, ephemeral: true });
     } else if (interaction.commandName === 'sprawdz-teraz') {
       if (!interaction.inGuild() || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageRoles)) {
         await interaction.reply({ content: 'Ta komenda wymaga uprawnienia Zarządzanie rolami.', ephemeral: true }); return;
