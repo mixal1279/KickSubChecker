@@ -16,11 +16,17 @@ test('cooldown blokuje ponowne wywołanie tej samej komendy przez tego samego u�
 });
 
 test('cooldowny są niezależne między użytkownikami i komendami', () => {
-  const gate = new CommandCooldowns({ 'sprawdz-suba': 5_000, 'polacz-konto': 60_000 });
+  let now = 1_000;
+  const gate = new CommandCooldowns(
+    { 'sprawdz-suba': 5_000, 'polacz-konto': 60_000 },
+    { now: () => now },
+  );
   assert.equal(gate.check('sprawdz-suba', 'discord-1'), 0);
   assert.equal(gate.check('sprawdz-suba', 'discord-2'), 0);
   assert.equal(gate.check('polacz-konto', 'discord-1'), 0);
   assert.equal(gate.check('sprawdz-suba', 'discord-1'), 5_000);
+  now += 1_000;
+  assert.equal(gate.check('sprawdz-suba', 'discord-1'), 4_000);
 });
 
 test('nieznane komendy i nieprawidłowi użytkownicy nie tworzą wpisów', () => {
