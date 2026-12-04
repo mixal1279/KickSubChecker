@@ -108,14 +108,21 @@ export function utworzRepozytoriumD1(db) {
         db.prepare(`
           INSERT INTO guild_configs
             (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms)
-          VALUES (?, ?, ?, ?, ?, ?)
+          SELECT ?, ?, ?, ?, ?, ?
+          WHERE NOT EXISTS (
+            SELECT 1 FROM guild_configs
+            WHERE broadcaster_id = ? AND guild_id <> ?
+          )
           ON CONFLICT(broadcaster_id, guild_id) DO UPDATE SET
             subscriber_role_id = excluded.subscriber_role_id,
             configured_by_discord_id = excluded.configured_by_discord_id,
             updated_at_ms = excluded.updated_at_ms
-        `).bind(kanal, guild, role, actor, teraz, teraz),
+        `).bind(kanal, guild, role, actor, teraz, teraz, kanal, guild),
       ]);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Zapis konfiguracji roli (operacja ${i + 1})`));
+      if (Number(wyniki[2]?.meta?.changes || 0) !== 1) {
+        throw new Error('Kanał ma już konfigurację roli przypisaną do innego serwera Discord.');
+      }
     },
 
     async pobierzKonfiguracjeRoli({ broadcasterId }) {
@@ -128,8 +135,8 @@ export function utworzRepozytoriumD1(db) {
         LIMIT 2
       `).bind(kanal).all();
       const konfiguracje = wynik?.results || [];
-      if (konfiguracje.length !== 1) return null;
-      return konfiguracje[0];
+      if (konfiguracje.length > 1) return { ambiguous: true };
+      return konfiguracje[0] || null;
     },
 
     async pobierzRole({ broadcasterId, guildId }) {
