@@ -271,6 +271,31 @@ test('paginacja powiązań D1 używa stabilnego kursora keyset', async () => {
   assert.deepEqual(query.args, ['12345', '23456', 1000]);
 });
 
+test('zmiana konfiguracji roli planuje odebranie starych grantów i blokuje niejednoznaczne', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+  await repo.ustawRole({
+    broadcasterId: '12345', guildId: '23456', roleId: '98765', actorId: '34567',
+  });
+  const batch = db.wywolania.find((item) => item.typ === 'batch');
+  assert.ok(batch);
+  assert.equal(batch.polecenia.length, 3);
+  assert.match(batch.polecenia[0].sql, /status = 'pending_revoke'/);
+  assert.match(batch.polecenia[0].sql, /status = 'active'/);
+  assert.match(batch.polecenia[1].sql, /status = 'blocked'/);
+  assert.match(batch.polecenia[1].sql, /status = 'pending_grant'/);
+  assert.match(batch.polecenia[2].sql, /INSERT INTO guild_configs/);
+});
+
+test('pobranie konfiguracji roli wymaga dokładnie jednego serwera', async () => {
+  const db = utworzFakeD1({ wiersze: [{ guild_id: '23456', subscriber_role_id: '98765' }] });
+  const repo = utworzRepozytoriumD1(db);
+  assert.deepEqual(await repo.pobierzKonfiguracjeRoli({ broadcasterId: '12345' }), {
+    guild_id: '23456', subscriber_role_id: '98765',
+  });
+  assert.match(db.wywolania[0].sql, /LIMIT 2/);
+});
+
 test('pobieranie roli jest ograniczone do kanału i serwera', async () => {
   const db = utworzFakeD1({ pierwszy: { subscriber_role_id: '98765' } });
   const repo = utworzRepozytoriumD1(db);
