@@ -191,7 +191,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
               throw new Error('Nie udało się potwierdzić odebrania nieaktualnej roli.');
             }
             await workerRequest('/api/role-grants/reconcile', { method: 'POST' });
-            await save('retry', 'Stan konta zmienił się podczas nadawania; wykonano kompensacyjne revoke.', Date.now() + 30_000).catch(() => {});
+            await save('retry', 'Stan konta zmienił się podczas nadawania; wykonano kompensacyjne revoke.', Date.now() + 30_000);
             continue;
           }
           // Reconcile before committing completion; a concurrent relink/expiry may have changed intent.
@@ -219,7 +219,9 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           logFn(`Trwały błąd zadania roli #${id}: ${error.message}`);
         } else {
           const retryDelay = backoffMs(attemptCount, retryAfterFromDiscord(error));
-          await save('retry', error.message, Date.now() + retryDelay).catch(() => {});
+          await save('retry', error.message, Date.now() + retryDelay).catch((saveError) => {
+            if (Number(saveError?.status) === 409) restartQueue = true;
+          });
           logFn(`Ponowienie zadania roli #${id} za ${Math.ceil(retryDelay / 1000)} s: ${error.message}`);
         }
       }
