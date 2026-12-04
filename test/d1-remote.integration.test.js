@@ -1,6 +1,7 @@
 import './setup.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { utworzRepozytoriumD1 } from '../d1-repository.js';
 
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || '';
@@ -87,6 +88,24 @@ async function sprawdzBazeTestowa() {
   );
 }
 
+async function zapewnijMigracjeRoleGrants() {
+  const migration = await readFile(new URL('../migrations/0009_role_grants.sql', import.meta.url), 'utf8');
+  const statements = migration.split(';').map((sql) => sql.trim()).filter(Boolean);
+  await batchuj(statements.map((sql) => ({ sql, params: [] })));
+  const kolumny = await zapytaj('PRAGMA table_info(role_grants)');
+  const nazwy = new Set((kolumny.results || []).map((wiersz) => wiersz.name));
+  for (const nazwa of [
+    'broadcaster_id', 'guild_id', 'discord_user_id', 'kick_user_id', 'role_id',
+    'status', 'desired_state', 'operation_generation', 'attempt_count',
+    'next_retry_at_ms', 'last_error', 'created_at_ms', 'updated_at_ms',
+    'granted_at_ms', 'revoked_at_ms', 'lease_token', 'lease_expires_at_ms',
+  ]) assert.ok(nazwy.has(nazwa), `Migracja 0009 nie utworzyła kolumny ${nazwa}.`);
+  const indeks = await zapytaj(
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_role_grants_due', 'idx_role_grants_member', 'idx_role_grants_kick_identity', 'idx_role_grants_lease')",
+  );
+  assert.equal(indeks.results?.length, 4, 'Migracja 0009 musi utworzyć cztery indeksy kolejki i reconcile.');
+}
+
 async function zapewnijMigracjeWebhookLease() {
   const kolumny = await zapytaj('PRAGMA table_info(webhook_events)');
   const nazwy = new Set((kolumny.results || []).map((wiersz) => wiersz.name));
@@ -107,12 +126,13 @@ function noweId() {
     + BigInt(Math.floor(Math.random() * 1_000_000))).toString();
 }
 
-test('rzeczywisty D1: ograniczenia, źródła, deduplikacja i CASCADE', {
+test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_grants RESTRICT', {
   skip: !skonfigurowano && 'Ustaw CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN i D1_TEST_DATABASE_ID.',
 }, async () => {
   await sprawdzBazeTestowa();
   // Migracja jest stosowana wyłącznie do zweryfikowanej bazy testowej.
   await zapewnijMigracjeWebhookLease();
+  await zapewnijMigracjeRoleGrants();
 
   const indeksId = await zapytaj(
     "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
@@ -506,17 +526,56 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja i CASCADE', {
     assert.equal(Number(subState.results?.[0]?.expires_at_ms), expiryNowa);
     assert.equal(subState.results?.[0]?.source, 'renewal');
 
+    // Rzeczywista migracja 0009: claim/result i audit log w jednym batchu D1.
+    const guildId = noweId();
+    const roleId = noweId();
+    await zapytaj(
+      'INSERT INTO guild_configs (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)',
+      [broadcasterId, guildId, roleId, discordId, teraz, teraz],
+    );
+    const grantInsert = await zapytaj(
+      "INSERT INTO role_grants (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id, status, desired_state, operation_generation, attempt_count, next_retry_at_ms, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, 'pending_revoke', 'revoke', 1, 0, 0, ?, ?)",
+      [broadcasterId, guildId, discordId, kickId, roleId, teraz, teraz],
+    );
+    const grantId = Number(grantInsert.meta?.last_row_id);
+    assert.ok(grantId > 0);
+    const leaseToken = 'integration-role-lease-token-0001';
+    assert.equal(await repoD1.przejmijZadanieRoli({
+      id: grantId, generation: 1, leaseToken, leaseMs: 60_000, teraz,
+    }), true);
+    assert.equal(await repoD1.zakonczZadanieRoli({
+      id: grantId, generation: 1, leaseToken, status: 'revoked', teraz: teraz + 1,
+    }), true);
+    const grantState = await zapytaj(
+      'SELECT status, revoked_at_ms FROM role_grants WHERE id = ? AND broadcaster_id = ?',
+      [grantId, broadcasterId],
+    );
+    assert.equal(grantState.results?.[0]?.status, 'revoked');
+    assert.equal(Number(grantState.results?.[0]?.revoked_at_ms), teraz + 1);
+    const grantAudit = await zapytaj(
+      "SELECT action, target_type, target_id FROM audit_log WHERE broadcaster_id = ? AND action = 'role_grant.revoked' AND target_id = ?",
+      [broadcasterId, String(grantId)],
+    );
+    assert.equal(grantAudit.results?.length, 1, 'Zakończenie revoke musi zapisać audit_log.');
+
+    await assert.rejects(
+      zapytaj('DELETE FROM channels WHERE broadcaster_id = ?', [broadcasterId]),
+      /FOREIGN KEY constraint failed/i,
+      'Kanał nie może zostać usunięty, dopóki istnieje trwały rekord role_grants.',
+    );
+
     const fk = await zapytaj('PRAGMA foreign_key_check');
     assert.deepEqual(fk.results, [], 'Baza nie może zawierać naruszeń kluczy obcych.');
 
   } finally {
     // Zawsze wykonujemy DELETE: timeout odpowiedzi INSERT nie dowodzi, że zapis nie doszedł do D1.
+    await zapytaj('DELETE FROM role_grants WHERE broadcaster_id = ?', [broadcasterId]);
     await zapytaj('DELETE FROM channels WHERE broadcaster_id = ?', [broadcasterId]);
 
     // Weryfikacja CASCADE jest wykonywana również po nieudanym asercie testu.
     for (const tabela of [
       'guild_configs', 'account_links', 'subscriptions', 'webhook_events',
-      'audit_log', 'migration_runs', 'migration_items',
+      'audit_log', 'migration_runs', 'migration_items', 'role_grants',
     ]) {
       const wynik = await zapytaj(`SELECT COUNT(*) AS liczba FROM ${tabela} WHERE broadcaster_id = ?`, [broadcasterId]);
       assert.equal(Number(wynik.results?.[0]?.liczba || 0), 0, `CASCADE nie wyczyścił tabeli ${tabela}.`);
