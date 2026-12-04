@@ -122,6 +122,9 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
         } catch (error) {
           if (isUnknownGuildMemberError(error)) {
             if (desiredState === 'revoke') {
+              await workerRequest('/api/role-grants/reconcile', jsonPost({
+                guild_id: String(task.guild_id), discord_id: String(task.discord_user_id),
+              }));
               await save('revoked');
               stats.removed++;
             } else {
