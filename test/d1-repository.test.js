@@ -298,6 +298,7 @@ test('zmiana konfiguracji roli planuje odebranie starych grantów i blokuje niej
   assert.match(batch.polecenia[1].sql, /status = 'blocked'/);
   assert.match(batch.polecenia[1].sql, /status = 'pending_grant'/);
   assert.match(batch.polecenia[2].sql, /INSERT INTO guild_configs/);
+  assert.match(batch.polecenia[2].sql, /NOT EXISTS \([\s\S]*guild_id <> \?/);
 });
 
 test('pobranie konfiguracji roli wymaga dokładnie jednego serwera', async () => {
@@ -307,6 +308,15 @@ test('pobranie konfiguracji roli wymaga dokładnie jednego serwera', async () =>
     guild_id: '23456', subscriber_role_id: '98765',
   });
   assert.match(db.wywolania[0].sql, /LIMIT 2/);
+});
+
+test('wiele konfiguracji serwerów jest jawnie traktowane jako konflikt', async () => {
+  const db = utworzFakeD1({ wiersze: [
+    { guild_id: '23456', subscriber_role_id: '98765' },
+    { guild_id: '34567', subscriber_role_id: '87654' },
+  ] });
+  const repo = utworzRepozytoriumD1(db);
+  assert.deepEqual(await repo.pobierzKonfiguracjeRoli({ broadcasterId: '12345' }), { ambiguous: true });
 });
 
 test('pobieranie roli jest ograniczone do kanału i serwera', async () => {
