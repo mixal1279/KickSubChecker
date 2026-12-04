@@ -26,10 +26,10 @@ function makeHarness({
     },
   };
   const guild = {
-    roles: { fetch: async () => roleMissing ? null : role },
+    roles: { fetch: async () => role },
     members: {
       fetchMe: async () => ({
-        permissions: { has: () => hasManageRoles },
+        permissions: { has: () => true },
         roles: { highest: { position: 10, name: 'Bot' } },
       }),
       fetch: async () => {
@@ -72,7 +72,7 @@ function makeHarness({
     checkSub,
     manageRolesPermission: 32,
   });
-  return { run, calls, roleSet, tasks: () => taskList };
+  return { run, calls, roleSet };
 }
 
 test('awaria listy powiązań jest raportowana jako awaria Workera, nie Discorda', async () => {

@@ -201,8 +201,8 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
         } else {
           // Reconcile after revoke too: the same Kick identity may have been relinked while REST was in flight.
           await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) }));
-          await save('revoked');
           stats.removed += wasPresent ? 1 : 0;
+          await save('revoked');
         }
       } catch (error) {
         if (Number(error?.status) === 409 && queueRestarts < 2) {
