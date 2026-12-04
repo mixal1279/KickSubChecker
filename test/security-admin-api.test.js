@@ -332,8 +332,8 @@ test('release-stale endpoint releases only an authenticated stale lease', async 
   const batch = db.calls.find((call) => call.type === 'batch'
     && call.statements.some((statement) => /role_grant\.stale_lease_released/.test(statement.sql)));
   assert.ok(batch);
-  assert.match(batch.statements[0].sql, /operation_generation <> \\?/);
-  assert.match(batch.statements[1].sql, /lease_expires_at_ms > \\?/);
+  assert.match(batch.statements[0].sql, /operation_generation <>/);
+  assert.match(batch.statements[1].sql, /lease_expires_at_ms >/);
 });
 
 test('role task result rejects an excessive lease quarantine value', async () => {

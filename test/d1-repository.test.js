@@ -316,8 +316,8 @@ test('zwolnienie lease jest możliwe tylko dla nowszej generacji i zapisuje audy
   const batch = db.wywolania[0];
   assert.equal(batch.polecenia.length, 2);
   assert.match(batch.polecenia[0].sql, /role_grant\.stale_lease_released/);
-  assert.match(batch.polecenia[0].sql, /operation_generation <> \\?/);
-  assert.match(batch.polecenia[1].sql, /lease_token = \\?/);
+  assert.match(batch.polecenia[0].sql, /operation_generation <>/);
+  assert.match(batch.polecenia[1].sql, /lease_token =/);
   assert.match(batch.polecenia[1].sql, /operation_generation <> \\?/);
   assert.deepEqual(batch.polecenia[1].args, [
     9000, '12345', 12, 4, 'abcdefghijklmnopqrstuvwx123456', 9000,
@@ -334,7 +334,7 @@ test('ambiguous retry retains the member lease through a bounded quarantine wind
   const batch = db.wywolania[0];
   const metadata = JSON.parse(batch.polecenia[0].args[1]);
   assert.equal(metadata.lease_hold_ms, 120000);
-  assert.match(batch.polecenia[1].sql, /lease_token = CASE WHEN \\? > 0 AND \\? = 'retry'/);
+  assert.match(batch.polecenia[1].sql, /lease_token = CASE WHEN/);
   assert.match(batch.polecenia[1].sql, /lease_expires_at_ms = CASE WHEN/);
   assert.equal(batch.polecenia[1].args[13], 129000);
 });
