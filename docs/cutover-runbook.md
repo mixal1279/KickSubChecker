@@ -227,7 +227,7 @@ Odczyt wykonany przez Cloudflare API. Nie pobierano wartości sekretów, tokenó
 **Status: NO-GO dla deployu i cutoveru.** Produkcyjny Worker nadal korzysta z KV. Docelowa baza D1 ma gotowy schemat, ale jest pusta i niepodłączona. Nie wdrażaj kodu v2 ani nie zmieniaj konfiguracji produkcyjnej, dopóki nie zostaną spełnione warunki poniżej.
 
 Ważne obserwacje z audytu KV:
-- 69 rekordów subskrypcji ma poprawną strukturę podstawową; 7 nie ma `source`, więc migrator musi zachować te braki jako nieznane, a nie dopisywać fikcyjne źródło.
+- 69 rekordów subskrypcji ma poprawną strukturę podstawową; 7 nie ma `source`; obecny migrator mapuje brak/nieznaną wartość na `admin` dla zgodności ze schematem. Nie jest to dowód ręcznego dodania przez administratora; przed importem trzeba zaakceptować tę klasyfikację albo dodać jawne oznaczenie nieznanego pochodzenia.
 - 68 unikalnych stabilnych Kick User ID jest obecnych w rekordach głównych, ale tylko 58 ma indeks `sub:user_id:`; migracja powinna odbudować brakujące indeksy z kanonicznych rekordów.
 - jeden Kick User ID występuje pod więcej niż jednym nickiem. To może być poprawna zmiana nicku; migracja po stabilnym ID powinna scalać uprawnienie według najpóźniejszego `expires_at`, a nie traktować nicków jako dwóch osób.
 - istnieje jeden kanoniczny rekord powiązania Discord. Nie wykonano napraw ani zapisów w KV.
@@ -235,10 +235,10 @@ Ważne obserwacje z audytu KV:
 ### Kod i CI
 
 - Branch: `feature/kicksubchecker-v2-backend`.
-- HEAD: `560558016541f3c62e5a148b14778c6845e899fd`.
+- HEAD kodu: `5780103e42b8367a1c18ce88b1f7c7301aa2440f`.
 - PR #1: otwarty, niescalony, mergeable.
-- GitHub Actions run #835 dla tego dokładnego SHA: **success**.
-- Testy obejmują Node 18.17, Node 24, integracje Workera, walidację webhooków, migrator KV, repozytorium D1 oraz lokalny runtime `workerd` dla Durable Objects.
+- GitHub Actions run #837 dla tego dokładnego SHA: **success** (Node 18.17: 276 testów, 0 błędów; Node 24: 276 testów, 0 błędów; Durable Objects: 23 testy, 0 błędów).
+- Testy obejmują Node 18.17, Node 24, integracje Workera, walidację webhooków, migrator KV, repozytorium D1 oraz lokalny runtime `workerd` dla Durable Objects. W run #836 wykryto niestabilny test cooldownu zależny od zegara ściennego; test poprawiono przez wstrzyknięcie kontrolowanego zegara, a run #837 przeszedł.
 - CI nie jest testem wdrożonego Workera ani zdalnego środowiska staging/production.
 
 ### Wymagane przed wdrożeniem przygotowawczym
