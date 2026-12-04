@@ -257,6 +257,7 @@ function makeDurableQueueHarness({
   memberError = null,
   linkedKickUserId = '98765',
   subscriptionStatus = 'active',
+  subscriptionStatuses = null,
   subscriptionSubscribed = undefined,
   tasks = null,
   roleMissing = false,
@@ -345,8 +346,11 @@ function makeDurableQueueHarness({
     throw new Error(`Unexpected durable Worker route: ${route}`);
   };
   const checkSub = async () => {
-    calls.checks++;
-    return { status: subscriptionStatus, ...(subscriptionSubscribed === undefined ? {} : { subscribed: subscriptionSubscribed }) };
+    const index = calls.checks++;
+    const status = Array.isArray(subscriptionStatuses)
+      ? subscriptionStatuses[Math.min(index, subscriptionStatuses.length - 1)]
+      : subscriptionStatus;
+    return { status, ...(subscriptionSubscribed === undefined ? {} : { subscribed: subscriptionSubscribed }) };
   };
   const run = createRoleSyncRunner({
     client, loadConfig: () => ({ guildId: null, roleId: null }),
@@ -381,18 +385,11 @@ test('durable grant rejects unknown subscription status even if subscribed is tr
 
 test('durable grant compensates when subscription becomes unknown after the role mutation', async () => {
   const h = makeDurableQueueHarness({
-    subscriptionStatus: 'active',
+    subscriptionStatuses: ['active', 'unknown'],
     subscriptionSubscribed: true,
   });
-  let checks = 0;
-  h.dependencies.checkSub = async () => {
-    checks += 1;
-    return checks === 1
-      ? { status: 'active', subscribed: true }
-      : { status: 'unknown', subscribed: true };
-  };
   const stats = await h.run(() => {});
-  assert.equal(checks, 2);
+  assert.equal(h.calls.checks, 2);
   assert.equal(h.calls.adds, 1);
   assert.equal(h.calls.removes, 1);
   assert.equal(h.roleSet.has('32345678901234567'), false);
