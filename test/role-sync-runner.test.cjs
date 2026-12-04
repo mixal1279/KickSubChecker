@@ -194,7 +194,7 @@ test('awaria Workera nie jest ukrywana przez równoczesny Unknown Member Discord
   assert.ok(logs.some((line) => line.includes('Cloudflare Worker jest chwilowo niedostępny')));
 });
 
-test('brak uprawnienia Manage Roles przerywa cykl przed pobraniem listy kont', async () => {
+test('brak uprawnienia Manage Roles blokuje legacy sync bez pobierania listy kont', async () => {
   let workerCalls = 0;
   let checkCalls = 0;
   const blocked = createRoleSyncRunner({
@@ -210,7 +210,7 @@ test('brak uprawnienia Manage Roles przerywa cykl przed pobraniem listy kont', a
   const stats = await blocked(() => {});
   assert.equal(stats.errors, 1);
   assert.equal(stats.checked, 0);
-  assert.equal(workerCalls, 0);
+  assert.equal(workerCalls, 1); // wyłącznie POST /api/role-grants/reconcile
   assert.equal(checkCalls, 0);
 });
 

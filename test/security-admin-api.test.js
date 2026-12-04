@@ -258,6 +258,12 @@ function utworzRoleEnv(db, overrides = {}) {
   });
   const original = env.OAUTH_TOKENS.getByName;
   env.OAUTH_TOKENS.getByName = (name) => {
+    if (name === 'cutover-registry') {
+      return { async pobierzGlobalnyStanCutoveru() { return { backend: 'd1', broadcaster_id: '123456789' }; } };
+    }
+    if (name.startsWith('cutover-')) {
+      return { async pobierzStanCutoveru() { return 'd1'; } };
+    }
     if (name.startsWith('rate-limit-')) {
       return { async consumujLimitZadania() { return { allowed: true, retryAfterMs: 0 }; } };
     }
@@ -288,7 +294,10 @@ test('role queue returns only due tasks from the configured broadcaster', async 
   const response = await worker.fetch(new Request('https://worker.test/api/role-grants?limit=20'), utworzRoleEnv(db));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { tasks: [task], next_cursor: null });
-  assert.deepEqual(db.calls[0].args, ['123456789', Date.now() >= 0 ? db.calls[0].args[1] : 0, db.calls[0].args[2], 0, 20]);
+  const query = db.calls.find((call) => call.type === 'all');
+  assert.ok(query);
+  assert.deepEqual(query.args.slice(0, 1), ['123456789']);
+  assert.deepEqual(query.args.slice(-2), [0, 20]);
 });
 
 test('role task claim returns a one-time lease only for a valid generation', async () => {
@@ -330,7 +339,7 @@ test('unlink endpoint creates durable revoke before confirming success', async (
   }), utworzRoleEnv(db));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { unlinked: true, revoke_queued: true });
-  const batch = db.calls.find((call) => call.type === 'batch');
+  const batch = db.calls.find((call) => call.type === 'batch' && call.statements.some((statement) => /INSERT INTO role_grants/.test(statement.sql)));
   assert.ok(batch);
   assert.equal(batch.statements.length, 3);
   assert.match(batch.statements[0].sql, /INSERT INTO role_grants/);

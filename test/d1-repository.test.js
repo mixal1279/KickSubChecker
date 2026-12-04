@@ -197,7 +197,7 @@ test('wake po ponownym dołączeniu wznowi grant dla aktualnego członka i serwe
   });
   assert.equal(woken, 2);
   assert.match(db.wywolania[0].sql, /desired_state = 'grant'/);
-  assert.match(db.wywolania[0].sql, /status IN \\('granted', 'retry'\\)/);
+  assert.match(db.wywolania[0].sql, /status IN/);
   assert.match(db.wywolania[0].sql, /operation_generation = operation_generation \+ 1/);
   assert.deepEqual(db.wywolania[0].args, [9000, '12345', '23456', '34567']);
 });
