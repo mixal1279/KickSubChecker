@@ -252,6 +252,59 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
     );
     assert.equal(stillLinked.results?.[0]?.kick_user_id, kickId);
 
+    // Relink A→B: old identity always receives durable revoke; new grant exists only for trusted active B.
+    const relinkGuildId = noweId();
+    const relinkRoleId = noweId();
+    await zapytaj(
+      'INSERT INTO guild_configs (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)',
+      [broadcasterId, relinkGuildId, relinkRoleId, discordId, teraz, teraz],
+    );
+    for (const scenario of [
+      { name: 'active', hasSubscription: true, expiresAt: teraz + 120_000, expectedGrant: true },
+      { name: 'inactive', hasSubscription: true, expiresAt: teraz - 1, expectedGrant: false },
+      { name: 'unknown', hasSubscription: false, expiresAt: null, expectedGrant: false },
+    ]) {
+      const relinkDiscordId = noweId();
+      const oldKickId = noweId();
+      const newKickId = noweId();
+      const newKickName = `relink-${scenario.name}-${newKickId}`;
+      await zapytaj(
+        'INSERT INTO account_links (broadcaster_id, discord_user_id, kick_user_id, kick_username, linked_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)',
+        [broadcasterId, relinkDiscordId, oldKickId, `old-${scenario.name}-${oldKickId}`, teraz, teraz],
+      );
+      if (scenario.hasSubscription) {
+        await zapytaj(
+          'INSERT INTO subscriptions (broadcaster_id, subscriber_key, kick_user_id, kick_username, expires_at_ms, source, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [broadcasterId, `id:${newKickId}`, newKickId, newKickName, scenario.expiresAt, 'channel.subscription.new', teraz],
+        );
+      }
+      await repoD1.polaczKonto({
+        broadcasterId, discordUserId: relinkDiscordId, kickUserId: newKickId,
+        kickUsername: newKickName,
+      });
+      const linkAfterRelink = await zapytaj(
+        'SELECT kick_user_id FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?',
+        [broadcasterId, relinkDiscordId],
+      );
+      assert.equal(linkAfterRelink.results?.[0]?.kick_user_id, newKickId, `Relink ${scenario.name}: nowe powiązanie musi zostać zapisane.`);
+      const oldRevoke = await zapytaj(
+        "SELECT status, desired_state FROM role_grants WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ? AND kick_user_id = ? AND role_id = ?",
+        [broadcasterId, relinkGuildId, relinkDiscordId, oldKickId, relinkRoleId],
+      );
+      assert.equal(oldRevoke.results?.[0]?.status, 'pending_revoke', `Relink ${scenario.name}: stary grant A musi trafić do revoke.`);
+      assert.equal(oldRevoke.results?.[0]?.desired_state, 'revoke');
+      const newGrant = await zapytaj(
+        "SELECT status, desired_state FROM role_grants WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ? AND kick_user_id = ? AND role_id = ?",
+        [broadcasterId, relinkGuildId, relinkDiscordId, newKickId, relinkRoleId],
+      );
+      assert.equal(newGrant.results?.length === 1, scenario.expectedGrant,
+        `Relink ${scenario.name}: nowy grant istnieje wyłącznie dla aktywnej subskrypcji B.`);
+      if (scenario.expectedGrant) {
+        assert.equal(newGrant.results[0].status, 'pending_grant');
+        assert.equal(newGrant.results[0].desired_state, 'grant');
+      }
+    }
+
     const concurrentEventId = `concurrent-${crypto.randomUUID()}`;
     const rownolegle = await Promise.all([
       repoD1.przejmijWebhook({
