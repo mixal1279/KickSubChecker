@@ -25,7 +25,22 @@ function createRoleGrantReconciler({
 
   async function retry(job, error) {
     const attempt = Math.max(1, Number(job.attempt_count) || 1);
-    const delay = Math.min(15 * 60_000, 15_000 * (2 ** Math.min(attempt - 1, 6)));
+    const exponentialDelay = Math.min(15 * 60_000, 15_000 * (2 ** Math.min(attempt - 1, 6)));
+    const status = Number(error?.status ?? error?.statusCode ?? error?.httpStatus ?? 0);
+    // discord.js exposes retryAfter in milliseconds; raw Discord API payloads
+    // expose retry_after in seconds. Respect either form, with a small safety margin.
+    const retryAfterMs = Number.isFinite(Number(error?.retryAfter))
+      ? Number(error.retryAfter)
+      : Number.isFinite(Number(error?.rawError?.retry_after))
+        ? Number(error.rawError.retry_after) * 1000
+        : Number.isFinite(Number(error?.retry_after))
+          ? Number(error.retry_after) * 1000
+          : Number.isFinite(Number(error?.headers?.['retry-after']))
+            ? Number(error.headers['retry-after']) * 1000
+            : null;
+    const delay = status === 429 && retryAfterMs != null
+      ? Math.min(60 * 60_000, Math.max(1_000, Math.ceil(retryAfterMs + 250)))
+      : exponentialDelay;
     try {
       await complete(job, 'retry', {
         reason: String(error?.message || error || 'Unconfirmed Discord role operation').slice(0, 500),
