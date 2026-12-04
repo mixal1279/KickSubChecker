@@ -248,3 +248,191 @@ test('równoległe wywołanie synchronizacji jest pomijane', async () => {
   release();
   await first;
 });
+
+
+function makeDurableQueueHarness({
+  desiredState = 'grant',
+  initialRoles = [],
+  mutationError = null,
+  memberError = null,
+  linkedKickUserId = '98765',
+  subscriptionStatus = 'active',
+  tasks = null,
+} = {}) {
+  const roleSet = new Set(initialRoles);
+  const calls = { routes: [], results: [], guilds: [], memberFetches: 0, adds: 0, removes: 0, checks: 0 };
+  const taskList = tasks || [{
+    id: 11,
+    broadcaster_id: '123456789',
+    guild_id: '12345678901234567',
+    discord_user_id: '22345678901234567',
+    kick_user_id: '98765',
+    role_id: '32345678901234567',
+    desired_state: desiredState,
+    status: desiredState === 'grant' ? 'pending_grant' : 'pending_revoke',
+    operation_generation: 3,
+    attempt_count: 0,
+  }];
+  const role = { id: '32345678901234567', name: 'Subscriber', managed: false, position: 2 };
+  const member = {
+    roles: {
+      cache: { has: (id) => roleSet.has(id) },
+      add: async () => {
+        if (mutationError) {
+          if (mutationError.applyBeforeThrow) roleSet.add(role.id);
+          throw mutationError;
+        }
+        calls.adds++;
+        roleSet.add(role.id);
+      },
+      remove: async () => {
+        if (mutationError) {
+          if (mutationError.applyBeforeThrow) roleSet.delete(role.id);
+          throw mutationError;
+        }
+        calls.removes++;
+        roleSet.delete(role.id);
+      },
+    },
+  };
+  const guildFor = (guildId) => ({
+    roles: { fetch: async () => role },
+    members: {
+      fetchMe: async () => ({
+        permissions: { has: () => true },
+        roles: { highest: { position: 10, name: 'Bot' } },
+      }),
+      fetch: async () => {
+        calls.memberFetches++;
+        if (memberError) throw memberError;
+        return member;
+      },
+    },
+  });
+  const client = {
+    guilds: {
+      fetch: async (guildId) => {
+        calls.guilds.push(guildId);
+        return guildFor(guildId);
+      },
+    },
+  };
+  const workerRequest = async (route, options = {}) => {
+    calls.routes.push(route);
+    if (route === '/api/role-grants/reconcile') return { reconciled: true, changed: 0 };
+    if (route.startsWith('/api/role-grants?')) return { tasks: taskList, next_cursor: null };
+    if (route === '/api/role-grants/claim') return { claimed: true, lease_token: 'abcdefghijklmnopqrstuvwx123456' };
+    if (route === '/api/role-grants/result') {
+      const body = JSON.parse(options.body);
+      calls.results.push(body);
+      return { saved: true };
+    }
+    if (route.startsWith('/api/link?discord_id=')) {
+      return { discord_user_id: '22345678901234567', kick_user_id: linkedKickUserId, username: 'viewer' };
+    }
+    throw new Error(`Unexpected durable Worker route: ${route}`);
+  };
+  const checkSub = async () => {
+    calls.checks++;
+    return { status: subscriptionStatus };
+  };
+  const run = createRoleSyncRunner({
+    client, loadConfig: () => ({ guildId: null, roleId: null }),
+    workerRequest, checkSub, manageRolesPermission: 32,
+  });
+  return { run, calls, roleSet };
+}
+
+test('durable grant is claimed, checked against current identity, and confirmed by fresh REST', async () => {
+  const h = makeDurableQueueHarness();
+  const stats = await h.run(() => {});
+  assert.deepEqual(stats, { checked: 1, added: 1, removed: 0, errors: 0 });
+  assert.equal(h.roleSet.has('32345678901234567'), true);
+  assert.equal(h.calls.results[0].status, 'granted');
+  assert.equal(h.calls.memberFetches, 2);
+  assert.equal(h.calls.checks, 2);
+});
+
+test('durable revoke processes orphaned role without requiring a current account link', async () => {
+  const h = makeDurableQueueHarness({ desiredState: 'revoke', initialRoles: ['32345678901234567'] });
+  const stats = await h.run(() => {});
+  assert.deepEqual(stats, { checked: 1, added: 0, removed: 1, errors: 0 });
+  assert.equal(h.roleSet.has('32345678901234567'), false);
+  assert.equal(h.calls.checks, 0);
+  assert.equal(h.calls.results[0].status, 'revoked');
+});
+
+test('timeout after revoke is accepted only when fresh REST confirms role absence', async () => {
+  const h = makeDurableQueueHarness({
+    desiredState: 'revoke',
+    initialRoles: ['32345678901234567'],
+    mutationError: Object.assign(new Error('request timeout'), { status: 503, applyBeforeThrow: true }),
+  });
+  const stats = await h.run(() => {});
+  assert.equal(stats.removed, 1);
+  assert.equal(stats.errors, 0);
+  assert.equal(h.calls.results[0].status, 'revoked');
+});
+
+test('timeout after grant is accepted only when fresh REST confirms role presence', async () => {
+  const h = makeDurableQueueHarness({
+    mutationError: Object.assign(new Error('request timeout'), { status: 503, applyBeforeThrow: true }),
+  });
+  const stats = await h.run(() => {});
+  assert.equal(stats.added, 1);
+  assert.equal(stats.errors, 0);
+  assert.equal(h.calls.results[0].status, 'granted');
+});
+
+test('stale grant identity is not mutated and is sent back for reconcile', async () => {
+  const h = makeDurableQueueHarness({ linkedKickUserId: '11111' });
+  const stats = await h.run(() => {});
+  assert.equal(stats.added, 0);
+  assert.equal(h.calls.adds, 0);
+  assert.ok(h.calls.routes.filter((route) => route === '/api/role-grants/reconcile').length >= 2);
+  assert.equal(h.calls.results[0].status, 'retry');
+});
+
+test('429 mutation failure is persisted as retry instead of success', async () => {
+  const h = makeDurableQueueHarness({
+    mutationError: Object.assign(new Error('rate limited'), { status: 429, retryAfter: 1500 }),
+  });
+  const stats = await h.run(() => {});
+  assert.equal(stats.errors, 1);
+  assert.equal(h.calls.results[0].status, 'retry');
+  assert.ok(h.calls.results[0].next_retry_at_ms > Date.now());
+});
+
+test('403 mutation failure is persisted as terminal failed state', async () => {
+  const h = makeDurableQueueHarness({
+    mutationError: Object.assign(new Error('Missing Permissions'), { status: 403 }),
+  });
+  const stats = await h.run(() => {});
+  assert.equal(stats.errors, 1);
+  assert.equal(h.calls.results[0].status, 'failed');
+});
+
+test('unknown member on revoke is treated as absent role, while grant is delayed', async () => {
+  const absent = Object.assign(new Error('Unknown Member'), { code: 10007 });
+  const revoke = makeDurableQueueHarness({ desiredState: 'revoke', memberError: absent });
+  const revokeStats = await revoke.run(() => {});
+  assert.equal(revokeStats.errors, 0);
+  assert.equal(revoke.calls.results[0].status, 'revoked');
+
+  const grant = makeDurableQueueHarness({ memberError: absent });
+  const grantStats = await grant.run(() => {});
+  assert.equal(grantStats.errors, 0);
+  assert.equal(grant.calls.results[0].status, 'retry');
+});
+
+test('durable queue processes tasks across multiple guilds sequentially', async () => {
+  const tasks = [
+    { id: 1, guild_id: '12345678901234567', discord_user_id: '22345678901234567', kick_user_id: '98765', role_id: '32345678901234567', desired_state: 'revoke', operation_generation: 1, attempt_count: 0 },
+    { id: 2, guild_id: '42345678901234567', discord_user_id: '22345678901234567', kick_user_id: '98765', role_id: '52345678901234567', desired_state: 'revoke', operation_generation: 1, attempt_count: 0 },
+  ];
+  const h = makeDurableQueueHarness({ desiredState: 'revoke', initialRoles: ['32345678901234567'], tasks });
+  const stats = await h.run(() => {});
+  assert.equal(stats.checked, 2);
+  assert.deepEqual(h.calls.guilds, ['12345678901234567', '42345678901234567']);
+  assert.equal(h.calls.results.length, 2);
+});
