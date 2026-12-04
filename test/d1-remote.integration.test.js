@@ -1,6 +1,7 @@
 import './setup.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { utworzRepozytoriumD1 } from '../d1-repository.js';
 
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || '';
@@ -68,6 +69,17 @@ async function batchuj(polecenia) {
   return body.result || [];
 }
 
+
+async function zastosujMigracjeGrantLedger() {
+  const sql = await readFile(new URL('../migrations/0009_role_grants.sql', import.meta.url), 'utf8');
+  const polecenia = sql.split(';')
+    .map((statement) => statement.trim())
+    .filter((statement) => /^(?:--[^\\n]*\\n\\s*)*(?:CREATE TABLE|CREATE UNIQUE INDEX|CREATE INDEX)/i.test(statement))
+    .map((statement) => ({ sql: statement }));
+  assert.equal(polecenia.length, 5, 'Migracja 0009 musi zawierać tabelę i cztery indeksy.');
+  await batchuj(polecenia);
+}
+
 async function sprawdzBazeTestowa() {
   const response = await fetch(
     `https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database/${databaseId}`,
@@ -111,8 +123,9 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja i CASCADE', {
   skip: !skonfigurowano && 'Ustaw CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN i D1_TEST_DATABASE_ID.',
 }, async () => {
   await sprawdzBazeTestowa();
-  // Migracja jest stosowana wyłącznie do zweryfikowanej bazy testowej.
+  // Migracje testowe są stosowane wyłącznie do zweryfikowanej bazy testowej.
   await zapewnijMigracjeWebhookLease();
+  await zastosujMigracjeGrantLedger();
 
   const indeksId = await zapytaj(
     "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
@@ -178,6 +191,15 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja i CASCADE', {
     );
     assert.equal(link.meta?.changes, 1);
 
+    await zapytaj(
+      'INSERT INTO subscriptions (broadcaster_id, subscriber_key, kick_user_id, kick_username, expires_at_ms, source, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [broadcasterId, `id:${kickId}`, kickId, 'integration-user', teraz + 300_000, 'channel.subscription.new', teraz],
+    );
+    await zapytaj(
+      'INSERT INTO guild_configs (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)',
+      [broadcasterId, '44556677889900112', '55667788990011223', discordId, teraz, teraz],
+    );
+
     await assert.rejects(
       zapytaj(
         'INSERT INTO account_links (broadcaster_id, discord_user_id, kick_user_id, kick_username, linked_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)',
@@ -222,6 +244,48 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja i CASCADE', {
       },
     };
     const repoD1 = utworzRepozytoriumD1(adapterD1);
+
+    const grant = await repoD1.utworzGrantRoli({
+      broadcasterId, guildId: '44556677889900112', discordUserId: discordId,
+      kickUserId: kickId, roleId: '55667788990011223',
+    });
+    assert.equal(grant?.status, 'pending_grant', 'Wiarygodny aktywny link musi utworzyć trwały grant.');
+
+    // Dwa niezależne procesy próbują przejąć ten sam job: dokładnie jeden dostaje lease.
+    const claims = await Promise.all([
+      repoD1.przejmijGrantRoli({ broadcasterId, leaseMs: 30_000 }),
+      repoD1.przejmijGrantRoli({ broadcasterId, leaseMs: 30_000 }),
+    ]);
+    const acquired = claims.filter(Boolean);
+    assert.equal(acquired.length, 1, 'Jeden grant nie może być równocześnie własnością dwóch workerów.');
+    const firstLease = acquired[0];
+
+    // Symulujemy crash worker-a: lease wygasa, drugi worker przejmuje grant.
+    await zapytaj(
+      'UPDATE role_grants SET lease_expires_at_ms = ? WHERE grant_id = ?',
+      [Date.now() - 1, grant.grant_id],
+    );
+    const secondLease = await repoD1.przejmijGrantRoli({ broadcasterId, leaseMs: 30_000 });
+    assert.ok(secondLease, 'Wygasły lease musi pozwolić na ponowne przejęcie zadania.');
+    assert.notEqual(secondLease.lease_token, firstLease.lease_token, 'Nowy worker musi otrzymać nowy fencing token.');
+
+    // Relink w trakcie nadawania unieważnia stary grant i token.
+    const replacementKickId = noweId();
+    await repoD1.polaczKonto({
+      broadcasterId, discordUserId: discordId, kickUserId: replacementKickId,
+      kickUsername: 'replacement-user', actorId: discordId,
+    });
+    const staleFinalize = await repoD1.potwierdzNadanieGrantRoli({
+      grantId: grant.grant_id, leaseToken: secondLease.lease_token,
+    });
+    assert.equal(staleFinalize, null, 'Worker nie może potwierdzić nadania po relinku.');
+    const grantAfterRelink = await zapytaj(
+      'SELECT status, lease_token, lease_expires_at_ms FROM role_grants WHERE grant_id = ?',
+      [grant.grant_id],
+    );
+    assert.equal(grantAfterRelink.results?.[0]?.status, 'blocked');
+    assert.equal(grantAfterRelink.results?.[0]?.lease_token, null);
+    assert.equal(grantAfterRelink.results?.[0]?.lease_expires_at_ms, null);
     const concurrentEventId = `concurrent-${crypto.randomUUID()}`;
     const rownolegle = await Promise.all([
       repoD1.przejmijWebhook({
@@ -511,11 +575,12 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja i CASCADE', {
 
   } finally {
     // Zawsze wykonujemy DELETE: timeout odpowiedzi INSERT nie dowodzi, że zapis nie doszedł do D1.
+    await zapytaj('DELETE FROM role_grants WHERE broadcaster_id = ?', [broadcasterId]);
     await zapytaj('DELETE FROM channels WHERE broadcaster_id = ?', [broadcasterId]);
 
     // Weryfikacja CASCADE jest wykonywana również po nieudanym asercie testu.
     for (const tabela of [
-      'guild_configs', 'account_links', 'subscriptions', 'webhook_events',
+      'role_grants', 'guild_configs', 'account_links', 'subscriptions', 'webhook_events',
       'audit_log', 'migration_runs', 'migration_items',
     ]) {
       const wynik = await zapytaj(`SELECT COUNT(*) AS liczba FROM ${tabela} WHERE broadcaster_id = ?`, [broadcasterId]);
