@@ -205,39 +205,56 @@ Wypełnić dopiero podczas przyszłej, jawnie zatwierdzonej operacji:
 
 ## Aktualny stan przygotowania
 
-### Odczyt konfiguracji produkcyjnej — 2026-12-03
+### Odczyt konfiguracji produkcyjnej — 2026-12-04
 
-Odczyt wykonany bez zmian zasobów przez Cloudflare API. Nie pobierano ani nie ujawniano wartości sekretów; sprawdzono wyłącznie ich nazwy i typy.
+Odczyt wykonany przez Cloudflare API. Nie pobierano wartości sekretów, tokenów ani payloadów rekordów OAuth. Liczniki KV obliczono na podstawie nazw kluczy; rekordy subskrypcji sprawdzono pod kątem struktury bez kopiowania danych osobowych do raportu.
 
 | Element | Stan odczytany | Wniosek |
 |---|---|---|
-| Worker kick-auth | istnieje; ostatnia modyfikacja 2026-12-03T16:42:55Z | właściwy zasób do dalszej weryfikacji |
-| Binding KV SUBS_KV | istnieje i wskazuje namespace 3d5621842e7c4dacb40095ba32311616 | zgodny z wrangler.toml |
-| Binding D1 DB | brak | Worker produkcyjny nie może używać docelowej bazy |
-| Binding Durable Object OAUTH_TOKENS | brak | ścieżki OAuth, limitów i koordynacji wymagające DO nie są gotowe |
-| Sekrety | istnieją BOT_API_SECRET i KICK_CLIENT_SECRET; ADMIN_API_SECRET brak | endpointy administracyjne nie są gotowe |
-| Pozostałe bindingi | KICK_CLIENT_ID i REDIRECT_URI są plain-text; REDIRECT_URI wskazuje https://api.kicksubchecker.pl/callback | redirect zgodny z domeną API |
-| Zmienne Workera | brak skonfigurowanych vars; nie ma KICK_BROADCASTER_ID, D1_ENABLED ani MIGRATION_WRITE_FREEZE | live config nie odpowiada docelowemu wrangler.toml; broadcaster ID musi być potwierdzony przed wdrożeniem |
-| D1 kick-sub-checker | istnieje pod ID 8130d703-3197-41c4-b480-5dabdbf062a7; tabele biznesowe istnieją | sama obecność bazy nie oznacza gotowości |
-| Migracja D1 0006 | brak indeksu idx_subscriptions_kick_user_id_expiry | migracja 0006 nie jest zastosowana |
-| Migracja D1 0007 | webhook_events nie ma kolumn lease_token i lease_expires_at_ms | migracja 0007 nie jest zastosowana |
-| Zasoby nazwane staging | istnieją Worker kick-auth-staging, D1 kick-sub-checker-staging i KV KICK_SUB_CHECKER_STAGING | pozostają poza zakresem; nie były używane ani modyfikowane |
+| Worker `kick-auth` | obsługuje `api.kicksubchecker.pl`; nadal działa stary kod KV | nie jest jeszcze wersją backend-v2 |
+| Bindingi Workera | `SUBS_KV`, `BOT_API_SECRET`, `KICK_CLIENT_ID`, `KICK_CLIENT_SECRET`, `REDIRECT_URI` | brak bindingów `DB` i `OAUTH_TOKENS` |
+| Sekrety administracyjne | brak `ADMIN_API_SECRET` | endpointy administracyjne v2 nie są gotowe |
+| Zmienne Workera | brak `KICK_BROADCASTER_ID`, `D1_ENABLED`, `MIGRATION_WRITE_FREEZE` | nie wolno zakładać, że wartości z `wrangler.toml` są już aktywne |
+| Observability | `redact_query_string=true` | redakcja query string jest aktywna |
+| Harmonogram Workera | brak aktywnych Cron schedules | retencja zaplanowana w repo nie jest jeszcze uruchomiona w produkcji |
+| D1 `kick-sub-checker` | istnieje; tabele biznesowe mają po 0 rekordów | baza jest pusta, nie przechowuje jeszcze danych produkcyjnych |
+| Migracje D1 | tabele migratora, trigger wymagania broadcaster ID, indeks `idx_subscriptions_broadcaster_user_expiry` oraz kolumny `lease_token` / `lease_expires_at_ms` są obecne | migracje `0003`–`0007` są zastosowane; nie powtarzać ich |
+| KV subskrypcji | 69 głównych rekordów `sub:<nick>`; 60 aktywnych i 9 wygasłych; 7 rekordów bez pola `source` | źródła i historyczne wpisy wymagają zachowania w raporcie migracji |
+| KV indeksów ID | 58 kluczy `sub:user_id:<id>`; 68 unikalnych ID w rekordach głównych | 10 indeksów ID nie istnieje; migrator musi odtworzyć indeksy z rekordów kanonicznych |
+| KV powiązań | 1 kanoniczny rekord `link:discord:`, poprawny strukturalnie; 1 indeks nicku | przed importem sprawdzić kompletność i zgodność indeksu odwrotnego |
+| Zabezpieczenie logów | `redact_query_string=true` | aktywne od 2026-12-04 |
 
-**Status: NO-GO.** Produkcyjny Worker ma obecnie tylko binding KV. Brak DB, Durable Object i ADMIN_API_SECRET, a produkcyjny schemat D1 nie ma co najmniej migracji 0006 i 0007. Nie wykonywać deployu, migracji SQL, importu KV ani zmiany zmiennych produkcyjnych na podstawie samego pliku wrangler.toml.
+**Status: NO-GO dla deployu i cutoveru.** Produkcyjny Worker nadal korzysta z KV. Docelowa baza D1 ma gotowy schemat, ale jest pusta i niepodłączona. Nie wdrażaj kodu v2 ani nie zmieniaj konfiguracji produkcyjnej, dopóki nie zostaną spełnione warunki poniżej.
 
-Przed wdrożeniem przygotowawczym trzeba:
-1. potwierdzić KICK_BROADCASTER_ID=78095619 względem autoryzowanego konta właściciela i istniejącego stanu KV;
-2. uzgodnić i podpiąć DB oraz OAUTH_TOKENS do właściwego Workera;
-3. utworzyć osobny ADMIN_API_SECRET i zachować rozdział sekretów;
-4. wykonać backup D1 i zastosować brakujące migracje 0006–0007 w kontrolowanym oknie;
-5. sprawdzić, czy produkcyjny Worker może bezpiecznie otrzymać nowy kod DO bez utraty aktywnych linków OAuth.
+Ważne obserwacje z audytu KV:
+- 69 rekordów subskrypcji ma poprawną strukturę podstawową; 7 nie ma `source`, więc migrator musi zachować te braki jako nieznane, a nie dopisywać fikcyjne źródło.
+- 68 unikalnych stabilnych Kick User ID jest obecnych w rekordach głównych, ale tylko 58 ma indeks `sub:user_id:`; migracja powinna odbudować brakujące indeksy z kanonicznych rekordów.
+- jeden Kick User ID występuje pod więcej niż jednym nickiem. To może być poprawna zmiana nicku; migracja po stabilnym ID powinna scalać uprawnienie według najpóźniejszego `expires_at`, a nie traktować nicków jako dwóch osób.
+- istnieje jeden kanoniczny rekord powiązania Discord. Nie wykonano napraw ani zapisów w KV.
 
-Zasoby staging istnieją w koncie Cloudflare, ale użytkownik nie wyraził zgody na ich użycie; nie traktować ich jako środowiska przetestowanego ani nie wykonywać na nich operacji w ramach tego zadania.
+### Kod i CI
 
-- PR #1: otwarty, niescalony.
-- HEAD i CI: sprawdzać dla dokładnego SHA przed każdą przyszłą operacją. Historyczne wyniki CI nie zastępują zielonego CI dla zatwierdzonego commitu.
-- Produkcyjny deploy / migracja / zmiana D1_ENABLED: niewykonane.
-- Prawdziwe operacje webhooków Kick: niewykonane.
-- Produkcyjne KV i D1: odczytane bez wykonywania zapisów.
+- Branch: `feature/kicksubchecker-v2-backend`.
+- HEAD: `560558016541f3c62e5a148b14778c6845e899fd`.
+- PR #1: otwarty, niescalony, mergeable.
+- GitHub Actions run #835 dla tego dokładnego SHA: **success**.
+- Testy obejmują Node 18.17, Node 24, integracje Workera, walidację webhooków, migrator KV, repozytorium D1 oraz lokalny runtime `workerd` dla Durable Objects.
+- CI nie jest testem wdrożonego Workera ani zdalnego środowiska staging/production.
+
+### Wymagane przed wdrożeniem przygotowawczym
+
+1. Potwierdzić, że `KICK_BROADCASTER_ID=78095619` należy do autoryzowanego kanału `ljaylive`; nie wykonywać ponownego OAuth ani rejestracji eventów automatycznie.
+2. Przygotować i niezależnie zweryfikować backup produkcyjnego KV oraz pustej bazy D1.
+3. Dodać binding D1 `DB` i Durable Object `OAUTH_TOKENS` do właściwego Workera; utworzyć osobny `ADMIN_API_SECRET`, nieudostępniany botowi Discord.
+4. Przeprowadzić osobny test wdrożenia i migracji DO w zatwierdzonym środowisku. Nie zakładać, że samo zielone CI pokrywa operacje zdalne.
+5. Zaplanować kontrolowany freeze zapisów KV, dry-run migracji, kontrolę wszystkich rekordów, import i dopiero potem osobny cutover.
+6. Zarejestrować webhooki Kick dopiero po osobnej zgodzie operatora, po poprawnej autoryzacji właściciela i potwierdzeniu callback URL.
+
+- Produkcyjny deploy v2: niewykonany.
+- Import KV→D1: niewykonany.
+- Zmiana `D1_ENABLED`: niewykonana.
+- Produkcyjne operacje webhooków Kick: niewykonane.
+- Produkcyjne dane KV/D1: tylko odczyt; nie wykonywano zapisów biznesowych.
+- Migracje D1 `0003`–`0007`: zastosowane addytywnie na pustej bazie; Worker produkcyjny nie ma do niej bindingu.
 
 Ten dokument nie stanowi zgody na cutover. Produkcyjna operacja wymaga osobnej, jawnej decyzji.
