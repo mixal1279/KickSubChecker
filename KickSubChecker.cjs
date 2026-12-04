@@ -180,7 +180,7 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
       const confirmation = await prompt.awaitMessageComponent({
         time: 30_000,
         filter: (component) => component.user.id === interaction.user.id
-          && ['unlink-confirm:', 'unlink-cancel:'].some((prefix) => component.customId.startsWith(prefix)),
+          && (component.customId === `unlink-confirm:${suffix}` || component.customId === `unlink-cancel:${suffix}`),
       }).catch(() => null);
       if (!confirmation) {
         await interaction.editReply({ content: 'Potwierdzenie wygasło. Konto nie zostało odłączone.', components: [] });
