@@ -34,7 +34,7 @@ production bot until the release gates below pass.
 - `pending_revoke`: a previously active grant must be removed; retry until Discord
   confirms absence.
 - `revoked`: Discord confirms the role is absent; historical ownership is retained.
-- `blocked`: ownership or identity is ambiguous. This state never authorizes removal.
+- `blocked`: ownership or identity is ambiguous. This state never authorizes removal and suppresses automatic re-enqueue for the same Kick identity/Discord role; it requires manual review before any reset.
 
 Allowed operational transitions:
 
