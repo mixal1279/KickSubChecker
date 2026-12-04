@@ -10,6 +10,7 @@ const {
   EmbedBuilder, PermissionFlagsBits
 } = require('discord.js');
 const { createRoleGrantReconciler } = require('./role-grant-reconciler.cjs');
+const { getRetryAfterMs } = require('./worker-http-utils.cjs');
 const { CommandCooldowns } = require('./command-cooldowns.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
@@ -96,18 +97,8 @@ async function workerRequest(route, options = {}) {
     if (!response.ok) {
       const error = new Error(body.error || body.message || `Worker zwrócił HTTP ${response.status}`);
       error.status = response.status;
-      const retryAfterHeader = response.headers.get('Retry-After');
-      if (retryAfterHeader) {
-        const seconds = Number(retryAfterHeader);
-        const dateMs = Date.parse(retryAfterHeader);
-        if (Number.isFinite(seconds)) error.retryAfter = Math.max(0, seconds * 1000);
-        else if (Number.isFinite(dateMs)) error.retryAfter = Math.max(0, dateMs - Date.now());
-      }
-      if (Number.isFinite(Number(body.retry_after_ms))) {
-        error.retryAfter = Math.max(0, Number(body.retry_after_ms));
-      } else if (Number.isFinite(Number(body.retry_after))) {
-        error.retryAfter = Math.max(0, Number(body.retry_after) * 1000);
-      }
+      const retryAfterMs = getRetryAfterMs(response, body);
+      if (retryAfterMs != null) error.retryAfter = retryAfterMs;
       throw error;
     }
     return body;
