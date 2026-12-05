@@ -73,6 +73,10 @@ test('łączenie kont jest wykonywane w jednej paczce D1', async () => {
   assert.equal(paczka.polecenia.length, 7);
   assert.match(paczka.polecenia[0].sql, /INSERT INTO role_grants/);
   assert.match(paczka.polecenia[0].sql, /pending_revoke/);
+  for (const statement of paczka.polecenia.filter((item) => /INSERT INTO role_grants/.test(item.sql))) {
+    assert.ok(statement.sql.includes('role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ?'));
+    assert.equal(statement.sql.split('?').length - 1, statement.args.length);
+  }
   assert.match(paczka.polecenia[0].sql, /JOIN guild_configs/);
   assert.match(paczka.polecenia[1].sql, /DELETE FROM account_links/);
   assert.match(paczka.polecenia[2].sql, /INSERT INTO account_links/);
@@ -101,12 +105,30 @@ test('odłączanie zapisuje trwały revoke przed usunięciem powiązania w jedny
   assert.equal(batch.polecenia.length, 3);
   assert.match(batch.polecenia[0].sql, /INSERT INTO role_grants/);
   assert.match(batch.polecenia[0].sql, /pending_revoke/);
+  assert.ok(batch.polecenia[0].sql.includes('role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ?'));
+  assert.equal(batch.polecenia[0].sql.split('?').length - 1, batch.polecenia[0].args.length);
   assert.match(batch.polecenia[0].sql, /JOIN guild_configs/);
   assert.match(batch.polecenia[0].sql, /al.kick_user_id = \\?/);
   assert.match(batch.polecenia[1].sql, /INSERT INTO audit_log/);
   assert.match(batch.polecenia[1].sql, /FROM account_links/);
   assert.match(batch.polecenia[2].sql, /DELETE FROM account_links/);
   assert.match(batch.polecenia[2].sql, /kick_user_id = \\?/);
+});
+
+test('zmiana konfiguracji roli zachowuje aktywne lease starych i nowych grantów', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+  await repo.ustawRole({
+    broadcasterId: '12345', guildId: '23456', roleId: '34567', actorId: '45678',
+  });
+  const batch = db.wywolania.find((item) => item.typ === 'batch');
+  assert.ok(batch);
+  const grantStatements = batch.polecenia.filter((item) => /INSERT INTO role_grants/.test(item.sql));
+  assert.equal(grantStatements.length, 2);
+  for (const statement of grantStatements) {
+    assert.ok(statement.sql.includes('role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ?'));
+    assert.equal(statement.sql.split('?').length - 1, statement.args.length);
+  }
 });
 
 test('unlink z przestarzałym Kick ID nie usuwa nowego powiązania po relinku', async () => {
