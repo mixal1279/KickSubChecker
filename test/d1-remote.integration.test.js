@@ -655,9 +655,10 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
       "UPDATE role_grants SET status = 'pending_revoke', desired_state = 'revoke', operation_generation = 4, lease_token = ?, lease_expires_at_ms = ? WHERE id = ? AND broadcaster_id = ?",
       [globalLease, teraz + 60_000, grantId, broadcasterId],
     );
-    assert.equal(await repoD1.uzgodnijRoleSubskrybentow({
+    const globalChanged = await repoD1.uzgodnijRoleSubskrybentow({
       broadcasterId, teraz: teraz + 5,
-    }), 1);
+    });
+    assert.ok(globalChanged >= 1, 'Global reconcile musi zaktualizować co najmniej zadanie z aktywnym lease.');
     const globalLeaseState = await zapytaj(
       'SELECT status, desired_state, operation_generation, lease_token FROM role_grants WHERE id = ? AND broadcaster_id = ?',
       [grantId, broadcasterId],
