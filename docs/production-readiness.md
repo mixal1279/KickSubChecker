@@ -52,3 +52,21 @@ Dokument nie wykonuje żadnej operacji. Deploy, migracja produkcyjna, zmiana sek
 - Późny zapis zamrożonego workera po tym, jak inny worker zakończył revoke, jest zawężony (potwierdzenie lease tuż przed REST), ale nie wykluczony; brak okresowej weryfikacji dryfu ról.
 - Lease role_grants używa zegara Workera (`Date.now()`), a webhooki/migracje zegara D1.
 - Brak ścieżki usuwania `guild_configs` (scenariusz 6 nie istnieje w kodzie); przy dodaniu takiej ścieżki wymagane są revoke i unieważnienie generacji.
+
+## Audyt OAuth/API (Etap 3) — wyniki
+Potwierdzone w kodzie:
+- Endpointy `/api/*` wymagają `BOT_API_SECRET` (porównanie w stałym czasie); `/api/admin/migrate-kv` i `/api/owner/start` wymagają osobnego `ADMIN_API_SECRET`.
+- Metody HTTP są ograniczone per trasa; trasy POST wymagają `Content-Type: application/json`, limitu rozmiaru body i listy dozwolonych pól (nieznane pola → 400).
+- `broadcaster_id` pochodzi z konfiguracji Workera, nigdy z żądania; claim, heartbeat, release-stale i zapis wyniku są ograniczone do kanału.
+- OAuth Kick: PKCE (S256), jednorazowy `state` z rezerwacją i TTL 10 min, tożsamość Kick brana z tokenu po stronie serwera, nie od frontendu.
+- Webhooki: podpis RSA, okno czasu ±5 min, deduplikacja po ID zdarzenia (lease), starszy webhook nie skraca ważności subskrypcji.
+- Limity: `link-start` 5/10 min, `unlink` 3/10 min, `config-rola` 5/10 min na użytkownika Discord; brak dostępności limitera zwraca 503 (fail-closed).
+
+Ryzyka resztkowe (bez zmian w kodzie):
+- Brak limitu prób dla odrzuconych (401) żądań z błędnym sekretem; akceptowalne przy sekrecie o wysokiej entropii, ale warto dodać regułę WAF/Rate Limiting Cloudflare na `/api/*`.
+- Link `/authorize?link_token=…` jest nośnikiem: osoba, która go otworzy i zaloguje się na Kick, zostanie powiązana z kontem Discord właściciela linku. Link jest zwracany tylko wywołującemu (efemerycznie) i działa raz przez 10 min; nie udostępniać go nikomu.
+- Przejęcie `BOT_API_SECRET` daje pełną kontrolę nad kolejką ról; rotować po każdym podejrzeniu wycieku.
+- Google OAuth nie występuje w tym kodzie (brak logowania strony na tym branchu), więc nie był audytowany.
+
+## Testy integracyjne (Etap 4)
+`test/role-lifecycle.integration.test.js` uruchamia prawdziwe migracje i `d1-repository.js` na SQLite (`node:sqlite`) z prawdziwym runnerem; Discord i weryfikacja subskrypcji są atrapami z wstrzykiwaniem awarii. Testy pomijają się na Node < 22.5 (job Node 18). Adapter D1 → SQLite to `test/sqlite-d1-shim.js`; różnice względem prawdziwego D1 (np. brak sieci, inna implementacja limitów) pozostają, dlatego test na prawdziwym D1 w CI nadal obowiązuje.
