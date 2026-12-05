@@ -1468,7 +1468,7 @@ async function handleApi(request, env) {
   if (url.pathname === '/api/role-grants/heartbeat') {
     if (zapisyZamrozone(env)) return json({ error: 'migration_write_freeze' }, 503, { 'Retry-After': '120' });
     const contentType = request.headers.get('Content-Type') || '';
-    if (!/^application\\/json(?:\\s*;|\\s*$)/i.test(contentType)) return json({ error: 'content_type_must_be_json' }, 415);
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(contentType)) return json({ error: 'content_type_must_be_json' }, 415);
     let rawBody;
     try { rawBody = await odczytajBodyZLimitem(request, 1024); } catch { return json({ error: 'invalid_request_body' }, 400); }
     if (rawBody === null) return json({ error: 'payload_too_large' }, 413);
