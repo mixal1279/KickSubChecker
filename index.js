@@ -820,6 +820,7 @@ async function handleCallback(request, env) {
     } catch (error) { console.error('Błąd łączenia konta Kick:', error.message); return text('Nie udało się zweryfikować konta Kick. Spróbuj ponownie.', 502); }
   }
   if (!pending.owner) return text('Nieprawidłowy przepływ OAuth. Uruchom autoryzację ponownie.', 400);
+  let tokenyZapisane = false;
   try {
     // Tokeny właściciela są przechowywane atomowo w SQLite Durable Object.
     const owner = await kickCurrentUser(tokens.access_token);
@@ -841,6 +842,7 @@ async function handleCallback(request, env) {
     }
     // Nie zapisujemy tokenów ani konfiguracji, dopóki tożsamość kanału nie przejdzie kontroli.
     await saveTokens(env, tokens, { generacja: pending.generacja });
+    tokenyZapisane = true;
     await env.SUBS_KV.put('config:broadcaster_id', owner.user_id);
     await env.SUBS_KV.put('config:broadcaster_username', owner.username);
     const repo = repozytorium(env);
@@ -850,7 +852,10 @@ async function handleCallback(request, env) {
     if (error.message === 'Odrzucono zapis tokenów: istnieje nowsza autoryzacja właściciela.') {
       return text('Odrzucono spóźniony callback OAuth. Nowsze tokeny właściciela pozostają bez zmian.', 409);
     }
-    return text('Kick autoryzował aplikację, ale zapis konfiguracji kanału się nie powiódł. Tokeny pozostają w Durable Object; ponów próbę konfiguracji bez ponownego OAuth.', 500);
+    if (tokenyZapisane) {
+      return text('Tokeny właściciela są zapisane w Durable Object, ale zapis konfiguracji kanału się nie powiódł. Administrator może bezpiecznie ponowić konfigurację bez ponownego OAuth.', 500);
+    }
+    return text('Kick autoryzował aplikację, ale nie udało się potwierdzić trwałego zapisu tokenów. Nie zakładaj, że tokeny są zapisane. Uruchom nowy przepływ autoryzacji właściciela przez /api/owner/start.', 500);
   }
   return text('Autoryzacja właściciela kanału zakończona. Tokeny są zapisane w Durable Object. Administrator może teraz zarejestrować webhooki.');
 }
