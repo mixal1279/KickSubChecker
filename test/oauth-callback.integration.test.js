@@ -519,6 +519,9 @@ test('callback nie zapisuje konfiguracji ani tokenów po awarii Durable Object',
     : odpowiedzKick({ data: [{ user_id: '123456789', username: 'testowner' }] }), async () => {
     const response = await worker.fetch(request(`/callback?code=${code}&state=${state}`), env);
     assert.equal(response.status, 500);
+    const body = await response.text();
+    assert.match(body, /nie udało się potwierdzić trwałego zapisu tokenów/i);
+    assert.doesNotMatch(body, /Tokeny pozostają w Durable Object/i);
   });
   assert.equal(env.pobierzTokeny(), null);
   assert.equal(env.zdarzenia.some((x) => x.key?.startsWith('config:')), false);
