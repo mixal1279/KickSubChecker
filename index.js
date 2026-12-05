@@ -1530,11 +1530,14 @@ async function handleApi(request, env) {
     let body;
     try { body = JSON.parse(rawBody); } catch { return json({ error: 'invalid_json' }, 400); }
     if (!body || typeof body !== 'object' || Array.isArray(body)
-      || Object.keys(body).some((key) => key !== 'discord_id')
-      || typeof body.discord_id !== 'string' || !/^\d{17,20}$/.test(body.discord_id)) {
+      || Object.keys(body).some((key) => !['discord_id', 'actor_id'].includes(key))
+      || typeof body.discord_id !== 'string' || !/^\d{17,20}$/.test(body.discord_id)
+      || typeof body.actor_id !== 'string' || !/^\d{17,20}$/.test(body.actor_id)) {
       return json({ error: 'invalid_request_body' }, 400);
     }
-    const rateLimit = await sprawdzLimitZadan(env, 'discord:' + body.discord_id, 'unlink-account', 3, 10 * 60_000);
+    // Self-service unlink: bind the target to the Discord actor asserted by the trusted bot.
+    if (body.actor_id !== body.discord_id) return json({ error: 'forbidden' }, 403);
+    const rateLimit = await sprawdzLimitZadan(env, 'discord:' + body.actor_id, 'unlink-account', 3, 10 * 60_000);
     if (!rateLimit.allowed) {
       return json({ error: rateLimit.unavailable ? 'rate_limit_unavailable' : 'rate_limited' },
         rateLimit.unavailable ? 503 : 429, { 'Retry-After': String(rateLimit.retryAfterSeconds) });
@@ -1542,7 +1545,7 @@ async function handleApi(request, env) {
     const repo = repozytorium(env);
     if (!repo) return json({ error: 'durable_unlink_requires_d1' }, 409);
     const broadcasterId = await pobierzBroadcasterId(env);
-    const linked = await repo.pobierzPowiazanie({ broadcasterId, discordUserId: body.discord_id });
+    const linked = await repo.pobierzPowiazanie({ broadcasterId, discordUserId: body.actor_id });
     if (!linked) return json({ error: 'account_not_linked' }, 404);
     const unlinked = await repo.odlaczKonto({
       broadcasterId, discordUserId: body.discord_id, expectedKickUserId: linked.kick_user_id,
