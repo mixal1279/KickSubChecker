@@ -1,5 +1,7 @@
 'use strict';
 
+const { hasUnsafeSubscriberRolePermissions } = require('./discord-role-policy.cjs');
+
 const {
   resolveSubscriptionStatus,
   decideRoleAction,
@@ -59,7 +61,7 @@ function isPermanentRoleError(error) {
     || isUnknownGuildError(error) || isUnknownRoleError(error);
 }
 
-async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRolesPermission, logFn, scheduleWake }) {
+async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRolesPermission, unsafeRolePermissions, logFn, scheduleWake }) {
   const jsonPost = (body) => ({
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -140,6 +142,9 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
         }
         if (role.managed || role.position >= botMember.roles.highest.position) {
           throw Object.assign(new Error('Rola jest zarządzana lub znajduje się ponad rolą bota.'), { status: 403 });
+        }
+        if (desiredState === 'grant' && hasUnsafeSubscriberRolePermissions(role, unsafeRolePermissions)) {
+          throw Object.assign(new Error('Rola subskrybenta zawiera uprawnienia administracyjne lub moderacyjne; nadanie zablokowano.'), { status: 403 });
         }
 
         let member;
@@ -305,9 +310,9 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
   return stats;
 }
 
-function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, manageRolesPermission }) {
+function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, manageRolesPermission, unsafeRolePermissions = [] }) {
   if (!client || typeof loadConfig !== 'function' || typeof workerRequest !== 'function' ||
-      typeof checkSub !== 'function' || manageRolesPermission == null) {
+      typeof checkSub !== 'function' || manageRolesPermission == null || !Array.isArray(unsafeRolePermissions)) {
     throw new TypeError('createRoleSyncRunner wymaga client, loadConfig, workerRequest, checkSub i manageRolesPermission.');
   }
 
@@ -343,7 +348,7 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
 
     try {
       const durableStats = await runDurableRoleQueue({
-        client, workerRequest, checkSub, manageRolesPermission, logFn, scheduleWake,
+        client, workerRequest, checkSub, manageRolesPermission, unsafeRolePermissions, logFn, scheduleWake,
       });
       if (durableStats) return durableStats;
 
@@ -437,6 +442,12 @@ function createRoleSyncRunner({ client, loadConfig, workerRequest, checkSub, man
           const hasRole = member.roles.cache.has(role.id);
           const status = resolveSubscriptionStatus(data);
           const action = decideRoleAction(status, hasRole);
+
+          if (action === 'add' && hasUnsafeSubscriberRolePermissions(role, unsafeRolePermissions)) {
+            stats.errors++;
+            logFn(`Pominięto nadanie roli dla ${username}: rola zawiera uprawnienia administracyjne lub moderacyjne.`);
+            continue;
+          }
 
           if (action === 'add' || action === 'remove') {
             const latestStatus = resolveSubscriptionStatus(await withDependency('worker', () => checkSub(username, kickUserId || null)));
