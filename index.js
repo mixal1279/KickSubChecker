@@ -1461,6 +1461,7 @@ async function handleApi(request, env) {
     if (!repo) return json({ error: 'role_grants_unavailable' }, 404);
     const leaseToken = randomString(32);
     const claimed = await repo.przejmijZadanieRoli({
+      broadcasterId: await pobierzBroadcasterId(env),
       id: body.id, generation: body.operation_generation, leaseToken, leaseMs: 60_000,
     });
     return json(claimed ? { claimed: true, lease_token: leaseToken } : { claimed: false }, claimed ? 200 : 409);
