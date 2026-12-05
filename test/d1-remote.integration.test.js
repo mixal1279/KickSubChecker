@@ -628,6 +628,48 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
     assert.equal(targetedState.results?.[0]?.status, 'pending_grant');
     assert.equal(targetedState.results?.[0]?.desired_state, 'grant');
 
+    // Nowsza intencja targeted reconcile nie może zwolnić aktywnego lease starej mutacji.
+    const targetedLease = 'integration-targeted-reconcile-lease-0001';
+    await zapytaj(
+      "UPDATE role_grants SET status = 'pending_revoke', desired_state = 'revoke', operation_generation = 2, lease_token = ?, lease_expires_at_ms = ? WHERE id = ? AND broadcaster_id = ?",
+      [targetedLease, teraz + 60_000, grantId, broadcasterId],
+    );
+    assert.equal(await repoD1.uzgodnijRoleSubskrybenta({
+      broadcasterId, guildId, discordUserId: discordId, teraz: teraz + 3,
+    }), 1);
+    const targetedLeaseState = await zapytaj(
+      'SELECT status, desired_state, operation_generation, lease_token FROM role_grants WHERE id = ? AND broadcaster_id = ?',
+      [grantId, broadcasterId],
+    );
+    assert.equal(targetedLeaseState.results?.[0]?.status, 'pending_grant');
+    assert.equal(targetedLeaseState.results?.[0]?.desired_state, 'grant');
+    assert.equal(Number(targetedLeaseState.results?.[0]?.operation_generation), 3);
+    assert.equal(targetedLeaseState.results?.[0]?.lease_token, targetedLease);
+    assert.equal(await repoD1.zwolnijStaleLeaseRoli({
+      broadcasterId, id: grantId, generation: 2, leaseToken: targetedLease, teraz: teraz + 4,
+    }), true);
+
+    // Reconcile całego kanału również zachowuje lease przy zmianie intencji.
+    const globalLease = 'integration-global-reconcile-lease-0001';
+    await zapytaj(
+      "UPDATE role_grants SET status = 'pending_revoke', desired_state = 'revoke', operation_generation = 4, lease_token = ?, lease_expires_at_ms = ? WHERE id = ? AND broadcaster_id = ?",
+      [globalLease, teraz + 60_000, grantId, broadcasterId],
+    );
+    assert.equal(await repoD1.uzgodnijRoleSubskrybentow({
+      broadcasterId, teraz: teraz + 5,
+    }), 1);
+    const globalLeaseState = await zapytaj(
+      'SELECT status, desired_state, operation_generation, lease_token FROM role_grants WHERE id = ? AND broadcaster_id = ?',
+      [grantId, broadcasterId],
+    );
+    assert.equal(globalLeaseState.results?.[0]?.status, 'pending_grant');
+    assert.equal(globalLeaseState.results?.[0]?.desired_state, 'grant');
+    assert.equal(Number(globalLeaseState.results?.[0]?.operation_generation), 5);
+    assert.equal(globalLeaseState.results?.[0]?.lease_token, globalLease);
+    assert.equal(await repoD1.zwolnijStaleLeaseRoli({
+      broadcasterId, id: grantId, generation: 4, leaseToken: globalLease, teraz: teraz + 6,
+    }), true);
+
     // Rejoin ma wybudzić retry natychmiast, nie dopiero po starym backoffie.
     await zapytaj(
       "UPDATE role_grants SET status = 'retry', next_retry_at_ms = ?, attempt_count = 3, last_error = 'temporary failure' WHERE id = ? AND broadcaster_id = ?",
