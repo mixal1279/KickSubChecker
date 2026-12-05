@@ -221,7 +221,8 @@ test('targeted reconcile is scoped to the current link, guild role and trusted s
   assert.match(sql, /sub\.expires_at_ms > \?/);
   assert.match(sql, /source IN/);
   assert.match(sql, /desired_state <> CASE WHEN EXISTS/);
-  assert.deepEqual(db.wywolania[0].args, [9000, 9000, 9000, '12345', '23456', '34567', 9000]);
+  assert.equal((sql.match(/\\?/g) || []).length, db.wywolania[0].args.length, 'Każdy placeholder SQL musi mieć dokładnie jeden bind.');
+  assert.deepEqual(db.wywolania[0].args, [9000, 9000, 9000, 9000, 9000, '12345', '23456', '34567', 9000]);
 });
 
 test('wake po ponownym dołączeniu wznowi grant dla aktualnego członka i serwera', async () => {
@@ -233,6 +234,9 @@ test('wake po ponownym dołączeniu wznowi grant dla aktualnego członka i serwe
   assert.equal(woken, 2);
   assert.match(db.wywolania[0].sql, /desired_state = 'grant'/);
   assert.match(db.wywolania[0].sql, /status IN/);
+  assert.match(db.wywolania[0].sql, /next_retry_at_ms = 0/);
+  assert.match(db.wywolania[0].sql, /attempt_count = 0/);
+  assert.match(db.wywolania[0].sql, /last_error = NULL/);
   assert.match(db.wywolania[0].sql, /operation_generation = operation_generation \+ 1/);
   assert.deepEqual(db.wywolania[0].args, [9000, '12345', '23456', '34567']);
 });
