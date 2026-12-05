@@ -372,7 +372,7 @@ test('unlink endpoint creates durable revoke before confirming success', async (
   const response = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
     method: 'POST',
     headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ discord_id: '22345678901234567' }),
+    body: JSON.stringify({ discord_id: '22345678901234567', actor_id: '22345678901234567' }),
   }), utworzRoleEnv(db));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { unlinked: true, revoke_queued: true });
@@ -395,7 +395,7 @@ test('unlink conflict after concurrent relink leaves the newer account untouched
   const response = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
     method: 'POST',
     headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ discord_id: '22345678901234567' }),
+    body: JSON.stringify({ discord_id: '22345678901234567', actor_id: '22345678901234567' }),
   }), utworzRoleEnv(db));
   assert.equal(response.status, 409);
   assert.deepEqual(await response.json(), { error: 'link_changed_retry' });
@@ -405,6 +405,21 @@ test('unlink conflict after concurrent relink leaves the newer account untouched
   assert.match(batch.statements[0].sql, /al.kick_user_id = \\?/);
   assert.match(batch.statements[1].sql, /kick_user_id = \\?/);
   assert.match(batch.statements[2].sql, /kick_user_id = \\?/);
+});
+
+test('unlink endpoint rejects an actor attempting to unlink another Discord user', async () => {
+  const db = utworzFakeRoleDb();
+  const response = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      discord_id: '22345678901234567',
+      actor_id: '32345678901234567',
+    }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: 'forbidden' });
+  assert.equal(db.calls.length, 0);
 });
 
 test('unlink endpoint refuses malformed and unauthorized targets', async () => {
@@ -420,7 +435,7 @@ test('unlink endpoint refuses malformed and unauthorized targets', async () => {
   const unauthorized = await worker.fetch(new Request('https://worker.test/api/link/unlink', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ discord_id: '22345678901234567' }),
+    body: JSON.stringify({ discord_id: '22345678901234567', actor_id: '22345678901234567' }),
   }), utworzRoleEnv(db));
   assert.equal(unauthorized.status, 401);
   assert.equal(db.calls.length, 0);
