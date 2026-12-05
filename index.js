@@ -1485,6 +1485,7 @@ async function handleApi(request, env) {
     if (!repo) return json({ error: 'role_grants_unavailable' }, 404);
     // broadcasterId comes only from the Worker configuration, never from request data.
     const renewed = await repo.odnowLeaseZadaniaRoli({
+      broadcasterId: await pobierzBroadcasterId(env),
       id: body.id, generation: body.operation_generation, leaseToken: body.lease_token, leaseMs: 60_000,
     });
     return json(renewed ? { renewed: true } : { renewed: false }, renewed ? 200 : 409);
