@@ -105,8 +105,10 @@ export function utworzRepozytoriumD1(db) {
           DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
             operation_generation = role_grants.operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_expires_at_ms ELSE NULL END,
             updated_at_ms = excluded.updated_at_ms
-        `).bind(teraz, teraz, kanal, guild, role),
+        `).bind(teraz, teraz, kanal, guild, role, teraz, teraz),
         db.prepare(`
           INSERT INTO guild_configs
             (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms)
@@ -141,9 +143,11 @@ export function utworzRepozytoriumD1(db) {
           DO UPDATE SET status = 'pending_grant', desired_state = 'grant',
             operation_generation = role_grants.operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_expires_at_ms ELSE NULL END,
             updated_at_ms = excluded.updated_at_ms
           WHERE role_grants.desired_state IS NOT excluded.desired_state
-        `).bind(teraz, teraz, kanal, guild, teraz),
+        `).bind(teraz, teraz, kanal, guild, teraz, teraz, teraz),
         przygotujAudyt(db, {
           broadcasterId: kanal, actorType: actor ? 'admin' : 'system',
           actorId: actor, action: 'guild.role_configured',
@@ -184,8 +188,10 @@ export function utworzRepozytoriumD1(db) {
           DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
             operation_generation = role_grants.operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_expires_at_ms ELSE NULL END,
             updated_at_ms = excluded.updated_at_ms
-        `).bind(teraz, teraz, kanal, discord),
+        `).bind(teraz, teraz, kanal, discord, teraz, teraz),
         db.prepare('DELETE FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?').bind(kanal, discord),
         db.prepare(`
           INSERT INTO account_links
@@ -238,8 +244,10 @@ export function utworzRepozytoriumD1(db) {
           DO UPDATE SET status = 'pending_grant', desired_state = 'grant',
             operation_generation = role_grants.operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_expires_at_ms ELSE NULL END,
             updated_at_ms = excluded.updated_at_ms
-        `).bind(teraz, teraz, kanal, discord, kick, teraz),
+        `).bind(teraz, teraz, kanal, discord, kick, teraz, teraz, teraz),
         przygotujAudyt(db, {
           broadcasterId: kanal, actorType: actorId ? 'admin' : 'discord_user',
           actorId: actorId || discord, action: 'account.linked',
@@ -296,8 +304,10 @@ export function utworzRepozytoriumD1(db) {
           DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
             operation_generation = role_grants.operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_expires_at_ms ELSE NULL END,
             updated_at_ms = excluded.updated_at_ms
-        `).bind(teraz, teraz, kanal, discord, kick),
+        `).bind(teraz, teraz, kanal, discord, kick, teraz, teraz),
         db.prepare(`
           INSERT INTO audit_log
             (broadcaster_id, actor_type, actor_id, action, target_type, target_id, metadata_json, created_at_ms)
