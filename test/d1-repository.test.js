@@ -295,6 +295,45 @@ test('claim zadania roli jest fenced przez generację i wygaśnięcie lease', as
   ]);
 });
 
+test('heartbeat lease jest ograniczony do kanału, zadania, generacji, tokena i niewygasłego lease', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+
+  const renewed = await repo.odnowLeaseZadaniaRoli({
+    broadcasterId: '12345',
+    id: 12,
+    generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    leaseMs: 60_000,
+    teraz: 5_000,
+  });
+
+  assert.equal(renewed, true);
+  assert.equal(db.wywolania.length, 1);
+  assert.match(db.wywolania[0].sql, /WHERE broadcaster_id = \? AND id = \? AND operation_generation = \? AND lease_token = \?/);
+  assert.match(db.wywolania[0].sql, /lease_expires_at_ms > \?/);
+  assert.match(db.wywolania[0].sql, /status IN \('pending_grant', 'pending_revoke', 'retry'\)/);
+  assert.deepEqual(db.wywolania[0].args, [
+    65_000, 5_000, '12345', 12, 4,
+    'abcdefghijklmnopqrstuvwx123456', 5_000,
+  ]);
+});
+
+test('heartbeat lease zwraca false dla utraconego lease i odrzuca błędne dane', async () => {
+  const db = utworzFakeD1({ zmiany: 0 });
+  const repo = utworzRepozytoriumD1(db);
+  const input = {
+    broadcasterId: '12345', id: 12, generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456', leaseMs: 60_000, teraz: 5_000,
+  };
+
+  assert.equal(await repo.odnowLeaseZadaniaRoli(input), false);
+  await assert.rejects(repo.odnowLeaseZadaniaRoli({ ...input, broadcasterId: '' }), /ID kanału Kick/);
+  await assert.rejects(repo.odnowLeaseZadaniaRoli({ ...input, generation: 0 }), /odnowienia lease/);
+  await assert.rejects(repo.odnowLeaseZadaniaRoli({ ...input, leaseToken: 'wrong' }), /odnowienia lease/);
+  await assert.rejects(repo.odnowLeaseZadaniaRoli({ ...input, leaseMs: 4_999 }), /odnowienia lease/);
+});
+
 test('wynik zadania roli zapisuje status i audyt tylko dla zgodnego lease/generacji', async () => {
   const db = utworzFakeD1({ zmiany: 1 });
   const repo = utworzRepozytoriumD1(db);
