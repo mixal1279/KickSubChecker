@@ -14,10 +14,12 @@ function makeHarness({
   memberFailure = null,
   currentLink = null,
   linkPages = null,
+  rolePermissions = [],
+  unsafeRolePermissions = [],
 } = {}) {
   const roleSet = new Set(initialRoles);
   const calls = { checks: 0, worker: [], memberFetches: 0, adds: 0, removes: 0 };
-  const role = { id: 'subscriber-role', name: 'Subscriber', managed: false, position: 2 };
+  const role = { id: 'subscriber-role', name: 'Subscriber', managed: false, position: 2, permissions: { has: (flag) => rolePermissions.includes(flag) } };
   const member = {
     roles: {
       cache: { has: (id) => roleSet.has(id) },
@@ -71,9 +73,19 @@ function makeHarness({
     workerRequest,
     checkSub,
     manageRolesPermission: 32,
+    unsafeRolePermissions,
   });
   return { run, calls, roleSet };
 }
+
+test('legacy sync blocks grants for a role with privileged permissions', async () => {
+  const h = makeHarness({ rolePermissions: ['ADMIN'], unsafeRolePermissions: ['ADMIN'] });
+  const stats = await h.run(() => {});
+  assert.equal(stats.added, 0);
+  assert.equal(stats.errors, 1);
+  assert.equal(h.calls.adds, 0);
+  assert.equal(h.roleSet.has('subscriber-role'), false);
+});
 
 test('awaria listy powiązań jest raportowana jako awaria Workera, nie Discorda', async () => {
   const h = makeHarness({
@@ -263,6 +275,8 @@ function makeDurableQueueHarness({
   roleMissing = false,
   hasManageRoles = true,
   switchToGrantOnRevoke = false,
+  rolePermissions = [],
+  unsafeRolePermissions = [],
 } = {}) {
   const roleSet = new Set(initialRoles);
   const calls = { routes: [], results: [], guilds: [], memberFetches: 0, adds: 0, removes: 0, checks: 0 };
@@ -278,7 +292,7 @@ function makeDurableQueueHarness({
     operation_generation: 3,
     attempt_count: 0,
   }];
-  const role = { id: '32345678901234567', name: 'Subscriber', managed: false, position: 2 };
+  const role = { id: '32345678901234567', name: 'Subscriber', managed: false, position: 2, permissions: { has: (flag) => rolePermissions.includes(flag) } };
   const member = {
     roles: {
       cache: { has: (id) => roleSet.has(id) },
@@ -354,10 +368,35 @@ function makeDurableQueueHarness({
   };
   const run = createRoleSyncRunner({
     client, loadConfig: () => ({ guildId: null, roleId: null }),
-    workerRequest, checkSub, manageRolesPermission: 32,
+    workerRequest, checkSub, manageRolesPermission: 32, unsafeRolePermissions,
   });
   return { run, calls, roleSet, tasks: () => taskList };
 }
+
+test('durable grant fails closed when subscriber role gains privileged permissions', async () => {
+  const h = makeDurableQueueHarness({ rolePermissions: ['ADMIN'], unsafeRolePermissions: ['ADMIN'] });
+  const stats = await h.run(() => {});
+  assert.equal(stats.added, 0);
+  assert.equal(stats.errors, 1);
+  assert.equal(h.calls.adds, 0);
+  assert.equal(h.roleSet.has('32345678901234567'), false);
+  assert.equal(h.calls.results.at(-1)?.status, 'failed');
+});
+
+test('durable revoke remains allowed when subscriber role has privileged permissions', async () => {
+  const h = makeDurableQueueHarness({
+    desiredState: 'revoke',
+    initialRoles: ['32345678901234567'],
+    rolePermissions: ['ADMIN'],
+    unsafeRolePermissions: ['ADMIN'],
+  });
+  const stats = await h.run(() => {});
+  assert.equal(stats.removed, 1);
+  assert.equal(stats.errors, 0);
+  assert.equal(h.calls.removes, 1);
+  assert.equal(h.roleSet.has('32345678901234567'), false);
+  assert.equal(h.calls.results.at(-1)?.status, 'revoked');
+});
 
 test('durable grant is claimed, checked against current identity, and confirmed by fresh REST', async () => {
   const h = makeDurableQueueHarness();
