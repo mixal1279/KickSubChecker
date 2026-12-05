@@ -278,20 +278,20 @@ test('pobieranie kolejki ról filtruje due work, wygasłe lease i używa keyset'
   assert.deepEqual(db.wywolania[0].args, ['12345', 1000, 1000, 7, 20]);
 });
 
-test('claim zadania roli jest fenced przez generację i wygaśnięcie lease', async () => {
+test('claim zadania roli jest ograniczony do kanału i fenced przez generację oraz wygaśnięcie lease', async () => {
   const db = utworzFakeD1({ zmiany: 1 });
   const repo = utworzRepozytoriumD1(db);
   const claimed = await repo.przejmijZadanieRoli({
-    id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    broadcasterId: '12345', id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
     leaseMs: 60_000, teraz: 5000,
   });
   assert.equal(claimed, true);
-  assert.match(db.wywolania[0].sql, /operation_generation/);
+  assert.match(db.wywolania[0].sql, /WHERE broadcaster_id = \\? AND id = \\? AND operation_generation/);
   assert.match(db.wywolania[0].sql, /lease_token IS NULL OR lease_expires_at_ms/);
   assert.match(db.wywolania[0].sql, /active.discord_user_id = role_grants.discord_user_id/);
   assert.match(db.wywolania[0].sql, /revoke_task.desired_state = 'revoke'/);
   assert.deepEqual(db.wywolania[0].args, [
-    'abcdefghijklmnopqrstuvwx123456', 65000, 5000, 12, 4, 5000, 5000, 5000,
+    'abcdefghijklmnopqrstuvwx123456', 65000, 5000, '12345', 12, 4, 5000, 5000, 5000,
   ]);
 });
 
