@@ -221,7 +221,7 @@ test('targeted reconcile is scoped to the current link, guild role and trusted s
   assert.match(sql, /sub\.expires_at_ms > \?/);
   assert.match(sql, /source IN/);
   assert.match(sql, /desired_state <> CASE WHEN EXISTS/);
-  assert.equal((sql.match(/\\?/g) || []).length, db.wywolania[0].args.length, 'Każdy placeholder SQL musi mieć dokładnie jeden bind.');
+  assert.equal((sql.match(/\?/g) || []).length, db.wywolania[0].args.length, 'Każdy placeholder SQL musi mieć dokładnie jeden bind.');
   assert.deepEqual(db.wywolania[0].args, [9000, 9000, 9000, 9000, 9000, '12345', '23456', '34567', 9000]);
 });
 
