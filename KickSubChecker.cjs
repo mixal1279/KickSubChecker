@@ -196,7 +196,7 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
         result = await workerRequest('/api/link/unlink', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ discord_id: interaction.user.id }),
+          body: JSON.stringify({ discord_id: interaction.user.id, actor_id: interaction.user.id }),
         });
       } catch (error) {
         if (Number(error?.status) === 409) {
@@ -236,6 +236,9 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
       }
       const role = interaction.options.getRole('rola', true);
       const botMember = await interaction.guild.members.fetchMe();
+      if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
+        await interaction.reply({ content: 'Bot nie ma uprawnienia Zarządzanie rolami na tym serwerze.', ephemeral: true }); return;
+      }
       if (role.managed || role.position >= botMember.roles.highest.position) {
         await interaction.reply({ content: 'Nie mogę zarządzać tą rolą. Wybierz rolę niezarządzaną i niższą od najwyższej roli bota.', ephemeral: true }); return;
       }
