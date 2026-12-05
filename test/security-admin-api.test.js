@@ -467,7 +467,7 @@ test('targeted role reconcile accepts only a guild and Discord member scope', as
   const update = db.calls.find((call) => call.type === 'run' && /UPDATE role_grants/.test(call.sql));
   assert.ok(update);
   assert.match(update.sql, /role_id = \(/);
-  assert.deepEqual(update.args.slice(3, 6), ['123456789', '12345678901234567', '22345678901234567']);
+  assert.deepEqual(update.args.slice(5, 8), ['123456789', '12345678901234567', '22345678901234567']);
 });
 
 test('targeted role reconcile rejects extra fields and malformed IDs', async () => {
