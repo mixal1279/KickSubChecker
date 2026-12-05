@@ -615,6 +615,37 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
     );
     assert.equal(grantState.results?.[0]?.status, 'revoked');
     assert.equal(Number(grantState.results?.[0]?.revoked_at_ms), teraz + 1);
+
+    // Targeted reconcile musi wykonać się na rzeczywistym D1 z poprawną liczbą bindów.
+    const targetedChanged = await repoD1.uzgodnijRoleSubskrybenta({
+      broadcasterId, guildId, discordUserId: discordId, teraz: teraz + 2,
+    });
+    assert.equal(targetedChanged, 1);
+    const targetedState = await zapytaj(
+      'SELECT status, desired_state FROM role_grants WHERE id = ? AND broadcaster_id = ?',
+      [grantId, broadcasterId],
+    );
+    assert.equal(targetedState.results?.[0]?.status, 'pending_grant');
+    assert.equal(targetedState.results?.[0]?.desired_state, 'grant');
+
+    // Rejoin ma wybudzić retry natychmiast, nie dopiero po starym backoffie.
+    await zapytaj(
+      "UPDATE role_grants SET status = 'retry', next_retry_at_ms = ?, attempt_count = 3, last_error = 'temporary failure' WHERE id = ? AND broadcaster_id = ?",
+      [teraz + 3_600_000, grantId, broadcasterId],
+    );
+    const woken = await repoD1.obudzZadaniaRoli({
+      broadcasterId, guildId, discordUserId: discordId, teraz: teraz + 3,
+    });
+    assert.equal(woken, 1);
+    const wokenState = await zapytaj(
+      'SELECT status, next_retry_at_ms, attempt_count, last_error FROM role_grants WHERE id = ? AND broadcaster_id = ?',
+      [grantId, broadcasterId],
+    );
+    assert.equal(wokenState.results?.[0]?.status, 'pending_grant');
+    assert.equal(Number(wokenState.results?.[0]?.next_retry_at_ms), 0);
+    assert.equal(Number(wokenState.results?.[0]?.attempt_count), 0);
+    assert.equal(wokenState.results?.[0]?.last_error, null);
+
     // Nowsza generacja nie może być blokowana przez zakończone, ale spóźnione zadanie.
     const staleRoleId = noweId();
     const staleGrant = await zapytaj(
