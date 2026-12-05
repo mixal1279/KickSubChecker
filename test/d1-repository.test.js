@@ -203,8 +203,8 @@ test('uzgadnianie tworzy intencję revoke dla braku aktywnej subskrypcji i nie u
   assert.match(sql, /expires_at_ms > \?/);
   assert.match(sql, /source IN/);
   assert.match(sql, /WHERE role_grants.desired_state IS NOT excluded.desired_state/);
-  assert.match(sql, /role_grants\\.lease_token IS NOT NULL AND role_grants\\.lease_expires_at_ms > \\?/);
-  assert.equal((sql.match(/\\?/g) || []).length, db.wywolania[0].args.length, 'Każdy placeholder SQL musi mieć dokładnie jeden bind.');
+  assert.ok(sql.includes('role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ?'));
+  assert.equal(sql.split('?').length - 1, db.wywolania[0].args.length, 'Każdy placeholder SQL musi mieć dokładnie jeden bind.');
   assert.deepEqual(db.wywolania[0].args, [2_000_000, 2_000_000, 2_000_000, 2_000_000, '12345', 2_000_000, 2_000_000]);
 });
 
@@ -223,7 +223,7 @@ test('targeted reconcile is scoped to the current link, guild role and trusted s
   assert.match(sql, /sub\.expires_at_ms > \?/);
   assert.match(sql, /source IN/);
   assert.match(sql, /desired_state <> CASE WHEN EXISTS/);
-  assert.match(sql, /lease_token IS NOT NULL AND lease_expires_at_ms > \\?/);
+  assert.ok(sql.includes('lease_token IS NOT NULL AND lease_expires_at_ms > ?'));
   assert.equal((sql.match(/\?/g) || []).length, db.wywolania[0].args.length, 'Każdy placeholder SQL musi mieć dokładnie jeden bind.');
   assert.deepEqual(db.wywolania[0].args, [9000, 9000, 9000, 9000, 9000, '12345', '23456', '34567', 9000]);
 });
