@@ -17,11 +17,15 @@ const CONFIG_PATH = path.join(__dirname, 'config.json');
 const SYNC_INTERVAL_MS = 10 * 60 * 1000;
 const USERNAME_RE = /^[a-zA-Z0-9_-]{1,25}$/;
 const UNSAFE_SUBSCRIBER_ROLE_PERMISSIONS = [
+  PermissionFlagsBits.CreateInstantInvite,
+  PermissionFlagsBits.MentionEveryone,
   PermissionFlagsBits.Administrator,
   PermissionFlagsBits.ManageGuild,
   PermissionFlagsBits.ManageRoles,
   PermissionFlagsBits.ManageChannels,
   PermissionFlagsBits.ManageWebhooks,
+  PermissionFlagsBits.ManageGuildExpressions,
+  PermissionFlagsBits.CreateGuildExpressions,
   PermissionFlagsBits.KickMembers,
   PermissionFlagsBits.BanMembers,
   PermissionFlagsBits.ModerateMembers,
