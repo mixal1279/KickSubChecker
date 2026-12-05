@@ -539,6 +539,7 @@ export function utworzRepozytoriumD1(db) {
     },
 
     async odnowLeaseZadaniaRoli({ broadcasterId, id, generation, leaseToken, leaseMs = 60_000, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const rowId = Number(id);
       const gen = Number(generation);
       const lease = String(leaseToken || '');
