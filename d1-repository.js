@@ -365,9 +365,11 @@ export function utworzRepozytoriumD1(db) {
           desired_state = excluded.desired_state,
           operation_generation = role_grants.operation_generation + 1,
           attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+          lease_token = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_token ELSE NULL END,
+          lease_expires_at_ms = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_expires_at_ms ELSE NULL END,
           updated_at_ms = excluded.updated_at_ms
         WHERE role_grants.desired_state IS NOT excluded.desired_state
-      `).bind(now, now, now, now, kanal).run();
+      `).bind(now, now, now, now, kanal, now, now).run();
       sprawdzWynik(wynik, 'Uzgadnianie trwałego rejestru ról');
       return Number(wynik.meta?.changes || 0);
     },
@@ -402,8 +404,8 @@ export function utworzRepozytoriumD1(db) {
             ) THEN 'grant' ELSE 'revoke' END,
             operation_generation = operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
-            lease_token = CASE WHEN status = 'retry' AND lease_token IS NOT NULL AND lease_expires_at_ms > ? THEN lease_token ELSE NULL END,
-            lease_expires_at_ms = CASE WHEN status = 'retry' AND lease_token IS NOT NULL AND lease_expires_at_ms > ? THEN lease_expires_at_ms ELSE NULL END,
+            lease_token = CASE WHEN lease_token IS NOT NULL AND lease_expires_at_ms > ? THEN lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN lease_token IS NOT NULL AND lease_expires_at_ms > ? THEN lease_expires_at_ms ELSE NULL END,
             updated_at_ms = ?
         WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ?
           AND role_id = (
