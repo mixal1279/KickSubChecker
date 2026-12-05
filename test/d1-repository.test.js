@@ -338,6 +338,7 @@ test('wynik zadania roli zapisuje status i audyt tylko dla zgodnego lease/genera
   const db = utworzFakeD1({ zmiany: 1 });
   const repo = utworzRepozytoriumD1(db);
   const saved = await repo.zakonczZadanieRoli({
+    broadcasterId: '123456789',
     id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
     status: 'revoked', teraz: 9000,
   });
@@ -355,7 +356,7 @@ test('wynik zadania roli zapisuje status i audyt tylko dla zgodnego lease/genera
   assert.deepEqual(batch.polecenia[1].args, [
     'revoked', 'revoked', 'revoked', 0, null,
     'revoked', 9000, 'revoked', 9000, 0, 'revoked', 0, 'revoked', 9000, 9000,
-    12, 4, 'abcdefghijklmnopqrstuvwx123456', 9000, 'revoked', 'revoked', 'revoked',
+    '123456789', 12, 4, 'abcdefghijklmnopqrstuvwx123456', 9000, 'revoked', 'revoked', 'revoked',
   ]);
 });
 
@@ -363,6 +364,7 @@ test('błędy Discord są redagowane przed zapisem w role_grants i audit_log', a
   const db = utworzFakeD1();
   const repo = utworzRepozytoriumD1(db);
   await repo.zakonczZadanieRoli({
+    broadcasterId: '123456789',
     id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
     status: 'retry', lastError: 'Bearer secret123 access_token=private-token',
     nextRetryAtMs: 12000, teraz: 9000,
@@ -396,6 +398,7 @@ test('ambiguous retry retains the member lease through a bounded quarantine wind
   const db = utworzFakeD1();
   const repo = utworzRepozytoriumD1(db);
   await repo.zakonczZadanieRoli({
+    broadcasterId: '123456789',
     id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
     status: 'retry', nextRetryAtMs: 10000, leaseHoldMs: 120000, teraz: 9000,
   });
@@ -411,6 +414,7 @@ test('spóźniony wynik nie zapisuje audytu ani stanu bez aktywnego lease', asyn
   const db = utworzFakeD1({ zmiany: 0 });
   const repo = utworzRepozytoriumD1(db);
   const saved = await repo.zakonczZadanieRoli({
+    broadcasterId: '123456789',
     id: 12, generation: 3, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
     status: 'revoked', teraz: 9000,
   });
@@ -1147,4 +1151,22 @@ test('heartbeat odrzuca utracony lease i waliduje zakres odnowienia przed SQL', 
     leaseToken: 'abcdefghijklmnopqrstuvwx123456', leaseMs: 121_000, teraz: 9000,
   }), /Nieprawidłowe dane odnowienia lease/);
   assert.equal(db.wywolania.length, 1);
+});
+
+test('wynik zadania roli jest ograniczony do kanału i wymaga ID kanału', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+  await assert.rejects(() => repo.zakonczZadanieRoli({
+    id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456', status: 'revoked', teraz: 9000,
+  }), TypeError);
+  assert.equal(db.wywolania.length, 0);
+  await repo.zakonczZadanieRoli({
+    broadcasterId: '123456789', id: 12, generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456', status: 'revoked', teraz: 9000,
+  });
+  const [audyt, aktualizacja] = db.wywolania[0].polecenia;
+  for (const polecenie of [audyt, aktualizacja]) {
+    assert.match(polecenie.sql, /broadcaster_id = \? AND id = \? AND operation_generation = \?/);
+    assert.ok(polecenie.args.includes('123456789'));
+  }
 });

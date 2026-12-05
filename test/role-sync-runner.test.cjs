@@ -278,6 +278,8 @@ function makeDurableQueueHarness({
   rolePermissions = [],
   unsafeRolePermissions = [],
   onGuildFetch = null,
+  heartbeatRenewed = true,
+  releaseStaleReleased = true,
 } = {}) {
   const roleSet = new Set(initialRoles);
   const calls = { routes: [], results: [], guilds: [], memberFetches: 0, adds: 0, removes: 0, checks: 0, heartbeats: 0 };
@@ -346,8 +348,15 @@ function makeDurableQueueHarness({
     if (route === '/api/role-grants/reconcile') return { reconciled: true, changed: 0 };
     if (route.startsWith('/api/role-grants?')) return { tasks: taskList, next_cursor: null };
     if (route === '/api/role-grants/claim') return { claimed: true, lease_token: 'abcdefghijklmnopqrstuvwx123456' };
-    if (route === '/api/role-grants/heartbeat') { calls.heartbeats++; return { renewed: true }; }
-    if (route === '/api/role-grants/release-stale') return { released: true };
+    if (route === '/api/role-grants/heartbeat') {
+      calls.heartbeats++;
+      if (!heartbeatRenewed) throw Object.assign(new Error('lease lost'), { status: 409 });
+      return { renewed: true };
+    }
+    if (route === '/api/role-grants/release-stale') {
+      if (!releaseStaleReleased) throw Object.assign(new Error('not released'), { status: 409 });
+      return { released: true };
+    }
     if (route === '/api/role-grants/result') {
       const body = JSON.parse(options.body);
       calls.results.push(body);
@@ -404,7 +413,8 @@ test('durable task renews its lease during long processing and stops heartbeat a
     release();
     const stats = await running;
     assert.equal(stats.added, 1);
-    assert.equal(h.calls.heartbeats, 1);
+    // 1 tick timera + 1 synchroniczne potwierdzenie lease tuż przed mutacją Discord.
+    assert.equal(h.calls.heartbeats, 2);
     assert.equal(timerCleared, true);
   } finally {
     global.setInterval = originalSetInterval;
@@ -618,4 +628,51 @@ test('missing Manage Roles permission prevents mutation and records terminal fai
   assert.equal(stats.errors, 1);
   assert.equal(h.calls.adds, 0);
   assert.equal(h.calls.results[0].status, 'failed');
+});
+
+test('stary worker bez ważnego lease nie wykonuje mutacji Discord (zamrożony proces)', async () => {
+  const h = makeDurableQueueHarness({ heartbeatRenewed: false });
+  await h.run(() => {});
+  assert.equal(h.calls.adds, 0, 'grant nie może zostać zaaplikowany po utracie lease');
+  assert.equal(h.roleSet.has('32345678901234567'), false);
+  assert.ok(h.calls.heartbeats >= 1, 'lease musi być potwierdzone po stronie Workera przed REST');
+  assert.equal(h.calls.results.some((result) => result.status === 'granted'), false);
+});
+
+test('revoke również wymaga potwierdzenia lease przed usunięciem roli', async () => {
+  const h = makeDurableQueueHarness({
+    desiredState: 'revoke', initialRoles: ['32345678901234567'], heartbeatRenewed: false,
+  });
+  await h.run(() => {});
+  assert.equal(h.calls.removes, 0);
+  assert.equal(h.roleSet.has('32345678901234567'), true);
+});
+
+test('utrata lease zwalnia przestarzały lease, by nowsza generacja revoke ruszyła od razu', async () => {
+  const h = makeDurableQueueHarness({ heartbeatRenewed: false });
+  await h.run(() => {});
+  assert.ok(h.calls.routes.includes('/api/role-grants/release-stale'));
+  assert.ok(h.calls.routes.filter((route) => route.startsWith('/api/role-grants?')).length >= 2,
+    'kolejka musi zostać odczytana ponownie po utracie lease');
+});
+
+test('revoke z błędem 403 (brak uprawnień bota) jest ponawiany, nie kończy się terminalnie jako failed', async () => {
+  const h = makeDurableQueueHarness({
+    desiredState: 'revoke',
+    initialRoles: ['32345678901234567'],
+    mutationError: Object.assign(new Error('Missing Permissions'), { status: 403 }),
+  });
+  await h.run(() => {});
+  assert.equal(h.calls.results.some((result) => result.status === 'failed'), false);
+  assert.equal(h.calls.results[0].status, 'retry');
+  assert.ok(h.calls.results[0].next_retry_at_ms >= Date.now() + 4 * 60_000);
+});
+
+test('revoke bez uprawnienia Manage Roles u bota jest ponawiany, a rola nie jest uznana za odebraną', async () => {
+  const h = makeDurableQueueHarness({
+    desiredState: 'revoke', initialRoles: ['32345678901234567'], hasManageRoles: false,
+  });
+  await h.run(() => {});
+  assert.equal(h.calls.results[0].status, 'retry');
+  assert.equal(h.roleSet.has('32345678901234567'), true);
 });

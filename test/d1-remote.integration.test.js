@@ -607,7 +607,7 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
       id: grantId, generation: 1, leaseToken, leaseMs: 60_000, teraz,
     }), true);
     assert.equal(await repoD1.zakonczZadanieRoli({
-      id: grantId, generation: 1, leaseToken, status: 'revoked', teraz: teraz + 1,
+      broadcasterId, id: grantId, generation: 1, leaseToken, status: 'revoked', teraz: teraz + 1,
     }), true);
     const grantState = await zapytaj(
       'SELECT status, revoked_at_ms FROM role_grants WHERE id = ? AND broadcaster_id = ?',

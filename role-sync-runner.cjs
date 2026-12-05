@@ -137,6 +137,20 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           throw error;
         }
       };
+      // Server-side proof of ownership immediately before a Discord mutation. A local flag
+      // is not enough: a frozen/paused process never runs its heartbeat timer, so it could
+      // otherwise wake up after losing the lease and apply a stale grant.
+      const confirmLease = async () => {
+        assertLease();
+        if (heartbeatInFlight) await heartbeatInFlight;
+        assertLease();
+        const confirmation = await workerRequest('/api/role-grants/heartbeat', jsonPost({
+          id, operation_generation: generation, lease_token: leaseToken,
+        }));
+        if (!confirmation?.renewed) {
+          throw Object.assign(new Error('Utracono lease zadania roli przed mutacją Discord.'), { status: 409 });
+        }
+      };
       const save = async (status, lastError = null, nextRetryAtMs = 0, leaseHoldMs = 0) => {
         await stopHeartbeat();
         assertLease();
@@ -217,7 +231,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
         let hasRole = member.roles.cache.has(String(task.role_id));
         const wasPresent = hasRole;
         if (hasRole !== desiredHasRole) {
-          assertLease();
+          await confirmLease();
           try {
             if (desiredHasRole) await member.roles.add(role, 'Aktywna subskrypcja Kick — trwały rejestr');
             else await member.roles.remove(role, 'Odebranie roli — trwały rejestr KickSubChecker');
@@ -282,7 +296,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           const sub = stillLinked ? await checkSub(String(linked.username || ''), String(task.kick_user_id)) : null;
           if (!stillLinked || sub?.status !== 'active') {
             // Nie zostawiamy roli po wykryciu zmiany tożsamości/statusu po mutacji.
-            assertLease();
+            await confirmLease();
             await member.roles.remove(role, 'Reconcile: konto/subskrypcja zmieniły się podczas nadawania');
             const verified = await guild.members.fetch({ user: String(task.discord_user_id), force: true });
             if (verified.roles.cache.has(String(task.role_id))) {
@@ -308,17 +322,31 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           // A newer D1 generation superseded this in-flight Discord mutation.
           // Re-read the queue from the beginning and apply the current intent immediately.
           restartQueue = true;
+          if (!error?.leaseReleased) {
+            try {
+              const released = await workerRequest('/api/role-grants/release-stale', jsonPost({
+                id, operation_generation: generation, lease_token: leaseToken,
+              }));
+              if (released?.released) error.leaseReleased = true;
+            } catch {
+              // Lease already expired, endpoint missing, or generation unchanged: it expires naturally.
+            }
+          }
           scheduleWake?.(error?.leaseReleased ? 1_000 : 125_000);
           await workerRequest('/api/role-grants/reconcile', jsonPost({ guild_id: String(task.guild_id), discord_id: String(task.discord_user_id) })).catch(() => {});
           logFn(`Zadanie roli #${id} zostało zastąpione nowszą generacją; kolejka zostanie ponownie odczytana.`);
           continue;
         }
         stats.errors++;
-        if (isPermanentRoleError(error)) {
+        // A revoke that cannot run because the bot temporarily lacks permissions/hierarchy must
+        // stay retryable: 'failed' is terminal and would leave the role on the member (fail-open).
+        const recoverableRevokePermission = desiredState === 'revoke' && isPermanentRoleError(error)
+          && !isUnknownGuildError(error) && !isUnknownRoleError(error);
+        if (isPermanentRoleError(error) && !recoverableRevokePermission) {
           await save('failed', error.message).catch(() => {});
           logFn(`Trwały błąd zadania roli #${id}: ${error.message}`);
         } else {
-          const retryDelay = backoffMs(attemptCount, retryAfterFromDiscord(error));
+          const retryDelay = backoffMs(attemptCount, Math.max(retryAfterFromDiscord(error), recoverableRevokePermission ? 5 * 60_000 : 0));
           const leaseHoldMs = error?.roleMutationAmbiguous || isAmbiguousDiscordMutationError(error) ? 120_000 : 0;
           await save('retry', error.message, Date.now() + retryDelay, leaseHoldMs).catch((saveError) => {
             if (Number(saveError?.status) === 409) restartQueue = true;

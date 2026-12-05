@@ -315,7 +315,27 @@ test('role task claim returns a one-time lease only for a valid generation', asy
   const body = await response.json();
   assert.equal(body.claimed, true);
   assert.match(body.lease_token, /^[A-Za-z0-9_-]{20,200}$/);
-  assert.match(db.calls[0].sql, /operation_generation = \\?/);
+  // Rozwiązanie broadcastera może wykonać wcześniej idempotentny upsert kanału,
+  // więc claim wyszukujemy po treści, a nie po pozycji wywołania.
+  const claim = db.calls.find((call) => call.type === 'run'
+    && /UPDATE role_grants\s+SET lease_token = \?/.test(call.sql));
+  assert.ok(claim, 'claim musi być jednym warunkowym UPDATE role_grants');
+  assert.match(claim.sql, /WHERE broadcaster_id = \? AND id = \? AND operation_generation = \?/);
+  // args: lease, expires, now, broadcaster_id (z konfiguracji Workera), id, generation, ...
+  assert.equal(claim.args[3], '123456789');
+  assert.equal(claim.args[4], 7);
+  assert.equal(claim.args[5], 2);
+});
+
+test('role task claim ignores broadcaster_id smuggled in the request body', async () => {
+  const db = utworzFakeRoleDb({ changes: 1 });
+  const response = await worker.fetch(new Request('https://worker.test/api/role-grants/claim', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 7, operation_generation: 2, broadcaster_id: '999999999' }),
+  }), utworzRoleEnv(db));
+  assert.equal(response.status, 400);
+  assert.equal(db.calls.some((call) => /UPDATE role_grants/.test(call.sql || '')), false);
 });
 
 test('release-stale endpoint releases only an authenticated stale lease', async () => {

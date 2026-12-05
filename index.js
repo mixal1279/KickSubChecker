@@ -1539,6 +1539,7 @@ async function handleApi(request, env) {
     const repo = repozytorium(env);
     if (!repo) return json({ error: 'role_grants_unavailable' }, 404);
     const saved = await repo.zakonczZadanieRoli({
+      broadcasterId: await pobierzBroadcasterId(env),
       id: body.id, generation: body.operation_generation, leaseToken: body.lease_token,
       status: body.status, lastError: body.last_error || null,
       nextRetryAtMs: body.next_retry_at_ms || 0,

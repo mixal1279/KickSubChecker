@@ -592,7 +592,8 @@ export function utworzRepozytoriumD1(db) {
       return Number(wyniki[1]?.meta?.changes || 0) === 1;
     },
 
-    async zakonczZadanieRoli({ id, generation, leaseToken, status, lastError = null, nextRetryAtMs = 0, leaseHoldMs = 0, teraz = Date.now() }) {
+    async zakonczZadanieRoli({ broadcasterId, id, generation, leaseToken, status, lastError = null, nextRetryAtMs = 0, leaseHoldMs = 0, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const rowId = Number(id);
       const gen = Number(generation);
       const lease = String(leaseToken || '');
@@ -612,7 +613,7 @@ export function utworzRepozytoriumD1(db) {
         .replace(/\b(access_token|refresh_token|client_secret|bot_api_secret|authorization)\b\s*[:=]\s*[^,\s]+/gi, '$1=[redacted]')
         .slice(0, 500);
       const warunekLease = `
-        id = ? AND operation_generation = ? AND lease_token = ? AND lease_expires_at_ms > ?
+        broadcaster_id = ? AND id = ? AND operation_generation = ? AND lease_token = ? AND lease_expires_at_ms > ?
         AND ((desired_state = 'grant' AND ? = 'granted')
           OR (desired_state = 'revoke' AND ? = 'revoked')
           OR ? IN ('retry', 'failed'))
@@ -626,7 +627,7 @@ export function utworzRepozytoriumD1(db) {
       `).bind(
         `role_grant.${status}`,
         JSON.stringify({ status, operation_generation: gen, next_retry_at_ms: status === 'retry' ? retryAt : 0, lease_hold_ms: status === 'retry' ? hold : 0, last_error: errorText }),
-        now, rowId, gen, lease, now, status, status, status,
+        now, kanal, rowId, gen, lease, now, status, status, status,
       );
       const aktualizacja = db.prepare(`
         UPDATE role_grants
@@ -643,7 +644,7 @@ export function utworzRepozytoriumD1(db) {
       `).bind(
         status, status, status, retryAt, errorText,
         status, now, status, now, hold, status, hold, status, holdUntil, now,
-        rowId, gen, lease, now, status, status, status,
+        kanal, rowId, gen, lease, now, status, status, status,
       );
       const wyniki = await db.batch([audyt, aktualizacja]);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Zapis wyniku zadania roli (operacja ${i + 1})`));
