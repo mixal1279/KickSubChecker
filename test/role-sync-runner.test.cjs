@@ -277,9 +277,10 @@ function makeDurableQueueHarness({
   switchToGrantOnRevoke = false,
   rolePermissions = [],
   unsafeRolePermissions = [],
+  onGuildFetch = null,
 } = {}) {
   const roleSet = new Set(initialRoles);
-  const calls = { routes: [], results: [], guilds: [], memberFetches: 0, adds: 0, removes: 0, checks: 0 };
+  const calls = { routes: [], results: [], guilds: [], memberFetches: 0, adds: 0, removes: 0, checks: 0, heartbeats: 0 };
   let taskList = tasks || [{
     id: 11,
     broadcaster_id: '123456789',
@@ -335,6 +336,7 @@ function makeDurableQueueHarness({
     guilds: {
       fetch: async (guildId) => {
         calls.guilds.push(guildId);
+        if (onGuildFetch) await onGuildFetch();
         return guildFor(guildId);
       },
     },
@@ -344,6 +346,7 @@ function makeDurableQueueHarness({
     if (route === '/api/role-grants/reconcile') return { reconciled: true, changed: 0 };
     if (route.startsWith('/api/role-grants?')) return { tasks: taskList, next_cursor: null };
     if (route === '/api/role-grants/claim') return { claimed: true, lease_token: 'abcdefghijklmnopqrstuvwx123456' };
+    if (route === '/api/role-grants/heartbeat') { calls.heartbeats++; return { renewed: true }; }
     if (route === '/api/role-grants/release-stale') return { released: true };
     if (route === '/api/role-grants/result') {
       const body = JSON.parse(options.body);
@@ -372,6 +375,42 @@ function makeDurableQueueHarness({
   });
   return { run, calls, roleSet, tasks: () => taskList };
 }
+
+test('durable task renews its lease during long processing and stops heartbeat after completion', async () => {
+  const originalSetInterval = global.setInterval;
+  const originalClearInterval = global.clearInterval;
+  let heartbeatTick = null;
+  let timerCleared = false;
+  let entered;
+  const reachedGuildFetch = new Promise((resolve) => { entered = resolve; });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  global.setInterval = (callback, delay) => {
+    assert.equal(delay, 20_000);
+    heartbeatTick = callback;
+    return { unref() {} };
+  };
+  global.clearInterval = () => { timerCleared = true; };
+  try {
+    const h = makeDurableQueueHarness({
+      onGuildFetch: async () => { entered(); await gate; },
+    });
+    const running = h.run(() => {});
+    await reachedGuildFetch;
+    assert.equal(typeof heartbeatTick, 'function');
+    heartbeatTick();
+    await Promise.resolve();
+    await Promise.resolve();
+    release();
+    const stats = await running;
+    assert.equal(stats.added, 1);
+    assert.equal(h.calls.heartbeats, 1);
+    assert.equal(timerCleared, true);
+  } finally {
+    global.setInterval = originalSetInterval;
+    global.clearInterval = originalClearInterval;
+  }
+});
 
 test('durable grant fails closed when subscriber role gains privileged permissions', async () => {
   const h = makeDurableQueueHarness({ rolePermissions: ['ADMIN'], unsafeRolePermissions: ['ADMIN'] });
