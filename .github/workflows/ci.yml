@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - work/etap-7-role-grants
+  pull_request:
+    branches:
+      - main
+      - feature/kicksubchecker-v2-backend
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on Node 24
+    concurrency:
+      group: ci-node24-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Pobierz repozytorium
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Skonfiguruj Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - name: Zainstaluj zablokowane zależności
+        run: npm ci --no-audit --no-fund
+      - name: Sprawdź składnię
+        run: npm run check
+      - name: Uruchom testy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_TEST_DATABASE_ID: ${{ secrets.D1_TEST_DATABASE_ID }}
+        run: npm test
+      - name: Uruchom syntetyczne testy webhooków
+        run: npm run test:webhooks
+      - name: Audytuj zablokowane zależności
+        run: npm audit --audit-level=moderate
+      - name: Testuj Durable Objects w runtime workerd
+        run: npm run test:do
+
+  node18-compat:
+    name: Node 18.17 compatibility
+    concurrency:
+      group: ci-node18-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Pobierz repozytorium
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Skonfiguruj Node.js 18.17
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 18.17.0
+      - name: Zainstaluj zależności produkcyjne
+        run: npm ci --omit=dev --no-audit --no-fund
+      - name: Sprawdź składnię
+        run: npm run check
+      - name: Uruchom testy zgodności Node 18
+        run: npm test
+      - name: Uruchom syntetyczne testy webhooków
+        run: npm run test:webhooks

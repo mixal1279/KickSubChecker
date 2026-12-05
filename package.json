@@ -3,11 +3,13 @@
   "version": "1.1.0",
   "private": true,
   "description": "Discord bot and Cloudflare Worker for verified Kick subscriber roles",
-  "main": "KickSubChecker.js",
+  "main": "KickSubChecker.cjs",
   "scripts": {
-    "start": "node KickSubChecker.js",
-    "check": "node --check KickSubChecker.js && node --check index.js && node --check register-events-once.js",
-    "test": "node --experimental-default-type=module --test"
+    "start": "node KickSubChecker.cjs",
+    "check": "node --check KickSubChecker.cjs && node --check role-sync.cjs && node --check role-sync-runner.cjs && node --check test/role-sync-runner.test.cjs && node --check index.js && node --check scripts/test-webhooks.mjs && node --check staging-runtime-test.js && node --check kv-migrator.js && node --check d1-repository.js && node --check test/sqlite-d1-shim.js && node --check test/role-lifecycle.integration.test.js && node --check register-events-once.cjs && node --check test/d1-repository.test.js && node --check test/kv-migrator.test.js && node --check test/d1-remote.integration.test.js && node --check test/migration-resume.integration.test.js && node --check test/migration-worker.integration.test.js && node --check test/migration-worker-d1.integration.test.js && node --check test/security-admin-api.test.js && node --check oauth-token-store.js && node --check test/oauth-token-store.test.js && node --check test/oauth-callback.integration.test.js && node --check webhook-validation.js && node --check test/webhook-validation.test.js && node --check test/webhook-worker.integration.test.js && node --check test/cloudflare-workers-loader.mjs && node --check test/cloudflare-workers-shim.mjs && node --check test/setup.js && node --check test/ljaylive-config.test.js && node --check test/api-contract-parity.test.js && node --check test/role-sync.test.cjs && node --check discord-role-policy.cjs && node --check test/discord-role-policy.test.cjs",
+    "test": "node --experimental-loader ./test/cloudflare-workers-loader.mjs --test",
+    "test:do": "vitest run --config vitest.do.config.js",
+    "test:webhooks": "node --experimental-loader ./test/cloudflare-workers-loader.mjs scripts/test-webhooks.mjs"
   },
   "dependencies": {
     "discord.js": "^14.16.3",
@@ -15,5 +17,13 @@
   },
   "engines": {
     "node": ">=18.17.0"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.8.5",
+    "vitest": "4.1.12"
+  },
+  "overrides": {
+    "ws": "8.23.1"
   }
 }
