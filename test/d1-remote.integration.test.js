@@ -725,6 +725,98 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
     );
     assert.equal(grantAudit.results?.length, 1, 'Zakończenie revoke musi zapisać audit_log.');
 
+    // Zmiana roli serwera nie może zwolnić aktywnego lease starej roli.
+    const configuredRoleId = noweId();
+    const configLease = 'integration-config-role-lease-0001';
+    await zapytaj(
+      "UPDATE role_grants SET status = 'pending_grant', desired_state = 'grant', operation_generation = 10, lease_token = ?, lease_expires_at_ms = ? WHERE id = ? AND broadcaster_id = ?",
+      [configLease, teraz + 60_000, grantId, broadcasterId],
+    );
+    await repoD1.ustawRole({
+      broadcasterId, guildId, roleId: configuredRoleId, actorId: discordId,
+    });
+    const configuredOldRole = await zapytaj(
+      'SELECT status, desired_state, operation_generation, lease_token FROM role_grants WHERE id = ? AND broadcaster_id = ?',
+      [grantId, broadcasterId],
+    );
+    assert.equal(configuredOldRole.results?.[0]?.status, 'pending_revoke');
+    assert.equal(configuredOldRole.results?.[0]?.desired_state, 'revoke');
+    assert.equal(Number(configuredOldRole.results?.[0]?.operation_generation), 11);
+    assert.equal(configuredOldRole.results?.[0]?.lease_token, configLease);
+    const configuredNewRole = await zapytaj(
+      'SELECT status, desired_state FROM role_grants WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ? AND kick_user_id = ? AND role_id = ?',
+      [broadcasterId, guildId, discordId, kickId, configuredRoleId],
+    );
+    assert.equal(configuredNewRole.results?.[0]?.status, 'pending_grant');
+    assert.equal(configuredNewRole.results?.[0]?.desired_state, 'grant');
+    assert.equal(await repoD1.zwolnijStaleLeaseRoli({
+      broadcasterId, id: grantId, generation: 10, leaseToken: configLease, teraz: teraz + 10,
+    }), true);
+
+    // Relink A→B zachowuje lease revoke dla A; unlink zachowuje lease revoke dla B.
+    const relinkKickId = noweId();
+    const relinkNick = 'relinked-user';
+    await zapytaj(
+      'INSERT INTO subscriptions (broadcaster_id, subscriber_key, kick_user_id, kick_username, expires_at_ms, source, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [broadcasterId, `id:${relinkKickId}`, relinkKickId, relinkNick, teraz + 300_000, 'channel.subscription.new', teraz],
+    );
+    const oldIdentityRole = await zapytaj(
+      'SELECT id FROM role_grants WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ? AND kick_user_id = ? AND role_id = ?',
+      [broadcasterId, guildId, discordId, kickId, configuredRoleId],
+    );
+    const oldIdentityGrantId = Number(oldIdentityRole.results?.[0]?.id);
+    const relinkLease = 'integration-relink-lease-0001';
+    await zapytaj(
+      "UPDATE role_grants SET status = 'pending_grant', desired_state = 'grant', operation_generation = 20, lease_token = ?, lease_expires_at_ms = ? WHERE id = ? AND broadcaster_id = ?",
+      [relinkLease, teraz + 60_000, oldIdentityGrantId, broadcasterId],
+    );
+    await repoD1.polaczKonto({
+      broadcasterId, discordUserId: discordId, kickUserId: relinkKickId,
+      kickUsername: relinkNick, actorId: discordId,
+    });
+    const relinkOldState = await zapytaj(
+      'SELECT status, desired_state, operation_generation, lease_token FROM role_grants WHERE id = ? AND broadcaster_id = ?',
+      [oldIdentityGrantId, broadcasterId],
+    );
+    assert.equal(relinkOldState.results?.[0]?.status, 'pending_revoke');
+    assert.equal(relinkOldState.results?.[0]?.desired_state, 'revoke');
+    assert.equal(Number(relinkOldState.results?.[0]?.operation_generation), 21);
+    assert.equal(relinkOldState.results?.[0]?.lease_token, relinkLease);
+    assert.equal(await repoD1.zwolnijStaleLeaseRoli({
+      broadcasterId, id: oldIdentityGrantId, generation: 20, leaseToken: relinkLease, teraz: teraz + 11,
+    }), true);
+
+    const newIdentityRole = await zapytaj(
+      'SELECT id, status, desired_state FROM role_grants WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ? AND kick_user_id = ? AND role_id = ?',
+      [broadcasterId, guildId, discordId, relinkKickId, configuredRoleId],
+    );
+    const newIdentityGrantId = Number(newIdentityRole.results?.[0]?.id);
+    assert.ok(newIdentityGrantId > 0);
+    assert.equal(newIdentityRole.results?.[0]?.status, 'pending_grant');
+    assert.equal(newIdentityRole.results?.[0]?.desired_state, 'grant');
+    const unlinkLease = 'integration-unlink-lease-0001';
+    await zapytaj(
+      "UPDATE role_grants SET operation_generation = 30, lease_token = ?, lease_expires_at_ms = ? WHERE id = ? AND broadcaster_id = ?",
+      [unlinkLease, teraz + 60_000, newIdentityGrantId, broadcasterId],
+    );
+    assert.equal(await repoD1.odlaczKonto({
+      broadcasterId, discordUserId: discordId, expectedKickUserId: relinkKickId,
+    }), true);
+    const unlinkState = await zapytaj(
+      'SELECT status, desired_state, operation_generation, lease_token FROM role_grants WHERE id = ? AND broadcaster_id = ?',
+      [newIdentityGrantId, broadcasterId],
+    );
+    assert.equal(unlinkState.results?.[0]?.status, 'pending_revoke');
+    assert.equal(unlinkState.results?.[0]?.desired_state, 'revoke');
+    assert.equal(Number(unlinkState.results?.[0]?.operation_generation), 31);
+    assert.equal(unlinkState.results?.[0]?.lease_token, unlinkLease);
+    assert.equal(await repoD1.zwolnijStaleLeaseRoli({
+      broadcasterId, id: newIdentityGrantId, generation: 30, leaseToken: unlinkLease, teraz: teraz + 12,
+    }), true);
+    assert.equal(await repoD1.pobierzPowiazanie({
+      broadcasterId, discordUserId: discordId,
+    }), null);
+
     await assert.rejects(
       zapytaj('DELETE FROM channels WHERE broadcaster_id = ?', [broadcasterId]),
       /FOREIGN KEY constraint failed/i,
