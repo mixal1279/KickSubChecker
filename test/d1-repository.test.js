@@ -286,7 +286,7 @@ test('claim zadania roli jest ograniczony do kanału i fenced przez generację o
     leaseMs: 60_000, teraz: 5000,
   });
   assert.equal(claimed, true);
-  assert.match(db.wywolania[0].sql, /WHERE broadcaster_id = \\? AND id = \\? AND operation_generation/);
+  assert.match(db.wywolania[0].sql, /WHERE broadcaster_id = \? AND id = \? AND operation_generation/);
   assert.match(db.wywolania[0].sql, /lease_token IS NULL OR lease_expires_at_ms/);
   assert.match(db.wywolania[0].sql, /active.discord_user_id = role_grants.discord_user_id/);
   assert.match(db.wywolania[0].sql, /revoke_task.desired_state = 'revoke'/);
