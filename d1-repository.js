@@ -493,7 +493,8 @@ export function utworzRepozytoriumD1(db) {
       return wynik?.results || [];
     },
 
-    async przejmijZadanieRoli({ id, generation, leaseToken, leaseMs = 60_000, teraz = Date.now() }) {
+    async przejmijZadanieRoli({ broadcasterId, id, generation, leaseToken, leaseMs = 60_000, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const rowId = Number(id);
       const gen = Number(generation);
       const lease = String(leaseToken || '');
@@ -508,7 +509,7 @@ export function utworzRepozytoriumD1(db) {
       const wynik = await db.prepare(`
         UPDATE role_grants
         SET lease_token = ?, lease_expires_at_ms = ?, updated_at_ms = ?
-        WHERE id = ? AND operation_generation = ?
+        WHERE broadcaster_id = ? AND id = ? AND operation_generation = ?
           AND status IN ('pending_grant', 'pending_revoke', 'retry')
           AND next_retry_at_ms <= ?
           AND (lease_token IS NULL OR lease_expires_at_ms <= ?)
@@ -532,7 +533,7 @@ export function utworzRepozytoriumD1(db) {
                 AND revoke_task.status IN ('pending_revoke', 'retry')
             )
           )
-      `).bind(lease, now + duration, now, rowId, gen, now, now, now).run();
+      `).bind(lease, now + duration, now, kanal, rowId, gen, now, now, now).run();
       sprawdzWynik(wynik, 'Przejęcie zadania roli');
       return Number(wynik.meta?.changes || 0) === 1;
     },
