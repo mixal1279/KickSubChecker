@@ -537,6 +537,29 @@ export function utworzRepozytoriumD1(db) {
       return Number(wynik.meta?.changes || 0) === 1;
     },
 
+    async odnowLeaseZadaniaRoli({ id, generation, leaseToken, leaseMs = 60_000, teraz = Date.now() }) {
+      const rowId = Number(id);
+      const gen = Number(generation);
+      const lease = String(leaseToken || '');
+      const duration = Number(leaseMs);
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(rowId) || rowId <= 0 || !Number.isSafeInteger(gen) || gen <= 0
+        || !/^[A-Za-z0-9_-]{20,200}$/.test(lease)
+        || !Number.isSafeInteger(duration) || duration < 5_000 || duration > 120_000
+        || !Number.isSafeInteger(now) || now < 0) {
+        throw new TypeError('Nieprawidłowe dane odnowienia lease zadania roli.');
+      }
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET lease_expires_at_ms = ?, updated_at_ms = ?
+        WHERE id = ? AND operation_generation = ? AND lease_token = ?
+          AND lease_expires_at_ms > ?
+          AND status IN ('pending_grant', 'pending_revoke', 'retry')
+      `).bind(now + duration, now, rowId, gen, lease, now).run();
+      sprawdzWynik(wynik, 'Odnowienie lease zadania roli');
+      return Number(wynik.meta?.changes || 0) === 1;
+    },
+
     async zwolnijStaleLeaseRoli({ broadcasterId, id, generation, leaseToken, teraz = Date.now() }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const rowId = Number(id);
