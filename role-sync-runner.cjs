@@ -108,7 +108,38 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
       }
       if (!claim?.claimed || typeof claim.lease_token !== 'string') continue;
       const leaseToken = claim.lease_token;
+      let heartbeatActive = true;
+      let heartbeatInFlight = null;
+      let heartbeatFailure = null;
+      const heartbeatTimer = setInterval(() => {
+        if (!heartbeatActive || heartbeatInFlight) return;
+        heartbeatInFlight = workerRequest('/api/role-grants/heartbeat', jsonPost({
+          id, operation_generation: generation, lease_token: leaseToken,
+        })).then((result) => {
+          if (!result?.renewed) throw Object.assign(new Error('Utracono lease zadania roli.'), { status: 409 });
+        }).catch((error) => {
+          heartbeatFailure = error;
+          heartbeatActive = false;
+          clearInterval(heartbeatTimer);
+        }).finally(() => { heartbeatInFlight = null; });
+      }, 20_000);
+      heartbeatTimer.unref?.();
+      const stopHeartbeat = async () => {
+        heartbeatActive = false;
+        clearInterval(heartbeatTimer);
+        if (heartbeatInFlight) await heartbeatInFlight;
+      };
+      const assertLease = () => {
+        if (heartbeatFailure) {
+          const error = new Error('Przerwano zadanie po utracie heartbeat lease.');
+          error.status = 409;
+          error.cause = heartbeatFailure;
+          throw error;
+        }
+      };
       const save = async (status, lastError = null, nextRetryAtMs = 0, leaseHoldMs = 0) => {
+        await stopHeartbeat();
+        assertLease();
         try {
           await workerRequest('/api/role-grants/result', jsonPost({
             id, operation_generation: generation, lease_token: leaseToken,
@@ -186,9 +217,11 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
         let hasRole = member.roles.cache.has(String(task.role_id));
         const wasPresent = hasRole;
         if (hasRole !== desiredHasRole) {
+          assertLease();
           try {
             if (desiredHasRole) await member.roles.add(role, 'Aktywna subskrypcja Kick — trwały rejestr');
             else await member.roles.remove(role, 'Odebranie roli — trwały rejestr KickSubChecker');
+            assertLease();
           } catch (mutationError) {
             // Wynik REST może być niejednoznaczny. Zawsze odczytaj świeży stan przed retry.
             try {
@@ -249,6 +282,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           const sub = stillLinked ? await checkSub(String(linked.username || ''), String(task.kick_user_id)) : null;
           if (!stillLinked || sub?.status !== 'active') {
             // Nie zostawiamy roli po wykryciu zmiany tożsamości/statusu po mutacji.
+            assertLease();
             await member.roles.remove(role, 'Reconcile: konto/subskrypcja zmieniły się podczas nadawania');
             const verified = await guild.members.fetch({ user: String(task.discord_user_id), force: true });
             if (verified.roles.cache.has(String(task.role_id))) {
@@ -269,6 +303,7 @@ async function runDurableRoleQueue({ client, workerRequest, checkSub, manageRole
           await save('revoked');
         }
       } catch (error) {
+        await stopHeartbeat();
         if (Number(error?.status) === 409 && queueRestarts < 2) {
           // A newer D1 generation superseded this in-flight Discord mutation.
           // Re-read the queue from the beginning and apply the current intent immediately.
