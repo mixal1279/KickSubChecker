@@ -402,8 +402,8 @@ export function utworzRepozytoriumD1(db) {
             ) THEN 'grant' ELSE 'revoke' END,
             operation_generation = operation_generation + 1,
             attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
-            lease_token = CASE WHEN ? > 0 AND ? = 'retry' THEN lease_token ELSE NULL END,
-            lease_expires_at_ms = CASE WHEN ? > 0 AND ? = 'retry' THEN ? ELSE NULL END,
+            lease_token = CASE WHEN status = 'retry' AND lease_token IS NOT NULL AND lease_expires_at_ms > ? THEN lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN status = 'retry' AND lease_token IS NOT NULL AND lease_expires_at_ms > ? THEN lease_expires_at_ms ELSE NULL END,
             updated_at_ms = ?
         WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ?
           AND role_id = (
@@ -436,7 +436,7 @@ export function utworzRepozytoriumD1(db) {
                 'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
               )
           ) THEN 'grant' ELSE 'revoke' END
-      `).bind(now, now, now, kanal, guild, discord, now).run();
+      `).bind(now, now, now, now, now, kanal, guild, discord, now).run();
       sprawdzWynik(wynik, 'Uzgadnianie roli pojedynczego członka');
       return Number(wynik.meta?.changes || 0);
     },
