@@ -603,8 +603,13 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
     const grantId = Number(grantInsert.meta?.last_row_id);
     assert.ok(grantId > 0);
     const leaseToken = 'integration-role-lease-token-0001';
+    // Izolacja kanałów: claim z cudzym broadcaster_id nie może przejąć tego wiersza.
     assert.equal(await repoD1.przejmijZadanieRoli({
-      id: grantId, generation: 1, leaseToken, leaseMs: 60_000, teraz,
+      broadcasterId: '999999999999', id: grantId, generation: 1,
+      leaseToken: 'integration-role-foreign-lease-0001', leaseMs: 60_000, teraz,
+    }), false);
+    assert.equal(await repoD1.przejmijZadanieRoli({
+      broadcasterId, id: grantId, generation: 1, leaseToken, leaseMs: 60_000, teraz,
     }), true);
     assert.equal(await repoD1.zakonczZadanieRoli({
       broadcasterId, id: grantId, generation: 1, leaseToken, status: 'revoked', teraz: teraz + 1,
@@ -698,7 +703,7 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
     const staleGrantId = Number(staleGrant.meta?.last_row_id);
     const staleLease = 'integration-role-stale-lease-0001';
     assert.equal(await repoD1.przejmijZadanieRoli({
-      id: staleGrantId, generation: 1, leaseToken: staleLease, leaseMs: 60_000, teraz,
+      broadcasterId, id: staleGrantId, generation: 1, leaseToken: staleLease, leaseMs: 60_000, teraz,
     }), true);
     await zapytaj(
       "UPDATE role_grants SET status = 'pending_grant', desired_state = 'grant', operation_generation = 2 WHERE id = ? AND broadcaster_id = ?",
@@ -715,7 +720,7 @@ test('rzeczywisty D1: ograniczenia, źródła, deduplikacja, CASCADE i role_gran
     assert.equal(Number(staleLeaseState.results?.[0]?.operation_generation), 2);
     assert.equal(staleLeaseState.results?.[0]?.lease_token, null);
     assert.equal(await repoD1.przejmijZadanieRoli({
-      id: staleGrantId, generation: 2, leaseToken: 'integration-role-stale-lease-0002',
+      broadcasterId, id: staleGrantId, generation: 2, leaseToken: 'integration-role-stale-lease-0002',
       leaseMs: 60_000, teraz: teraz + 3,
     }), true);
 
