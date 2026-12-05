@@ -1077,3 +1077,35 @@ test('atomowe przygotowanie migracji propaguje awarię D1 batch po poprawnym prz
   assert.equal(prepareCalls, 2);
   assert.equal(batchCalls, 1);
 });
+
+test('heartbeat lease jest ograniczony do kanału, generacji, tokena i aktywnego terminu', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+  const renewed = await repo.odnowLeaseZadaniaRoli({
+    broadcasterId: '12345', id: 12, generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456', leaseMs: 60_000, teraz: 9000,
+  });
+  assert.equal(renewed, true);
+  assert.match(db.wywolania[0].sql, /broadcaster_id = \?/);
+  assert.match(db.wywolania[0].sql, /operation_generation = \?/);
+  assert.match(db.wywolania[0].sql, /lease_token = \?/);
+  assert.match(db.wywolania[0].sql, /lease_expires_at_ms > \?/);
+  assert.match(db.wywolania[0].sql, /status IN/);
+  assert.deepEqual(db.wywolania[0].args, [
+    69000, 9000, '12345', 12, 4, 'abcdefghijklmnopqrstuvwx123456', 9000,
+  ]);
+});
+
+test('heartbeat odrzuca utracony lease i waliduje zakres odnowienia przed SQL', async () => {
+  const db = utworzFakeD1({ zmiany: 0 });
+  const repo = utworzRepozytoriumD1(db);
+  assert.equal(await repo.odnowLeaseZadaniaRoli({
+    broadcasterId: '12345', id: 12, generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456', teraz: 9000,
+  }), false);
+  await assert.rejects(repo.odnowLeaseZadaniaRoli({
+    broadcasterId: '12345', id: 12, generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456', leaseMs: 121_000, teraz: 9000,
+  }), /Nieprawidłowe dane odnowienia lease/);
+  assert.equal(db.wywolania.length, 1);
+});
