@@ -35,10 +35,23 @@ Odświeżanie OAuth używa SQLite Durable Object jako źródła prawdy. Przy pie
 - `0006_subscriptions_kick_user_id_idx.sql` dodaje indeks złożony dla zapytań subskrypcji po zweryfikowanym ID Kick i dacie wygaśnięcia.
 - `0007_webhook_processing_lease.sql` dodaje token właściciela i termin lease dla przetwarzania webhooków. Każdy batch odnawia lease, a zapisy i finalizacja wymagają aktualnego tokena; spóźniona instancja nie może zakończyć ani oznaczyć jako błędnego eventu przejętego przez nowsze żądanie.
 - `0008_legacy_unknown_subscription_source.sql` dodaje zachowawcze źródło `legacy_unknown`, aby nie przypisywać niezweryfikowanej historii do aktywnej subskrypcji ani roli.
+- `0009_role_grants.sql` dodaje trwały rejestr nadań i odebrań ról Discord, z generacjami operacji, lease, retry i audytem.
+
+- 0009_role_grants.sql tworzy trwały rejestr grant/revoke Discord z generacją operacji, lease, retry, indeksami kolejki i ograniczeniem ON DELETE RESTRICT, aby usunięcie kanału nie skasowało niepotwierdzonych revoke.
 
 Migrator KV→D1 również stosuje fencing na poziomie każdego rekordu: `INSERT` powiązania, marker idempotencji i zapis subskrypcji sprawdzają w tej samej transakcji aktywny `migration_runs.lease_token` oraz termin lease według zegara SQLite. Odczyt kontrolny w batchu rozróżnia konflikt danych od utraty lease; stary Worker przerywa pracę zamiast kontynuować zapisy po przejęciu migracji przez inną instancję.
 
 Migracje SQL nie modyfikują KV. Nie edytuj już zastosowanych migracji — zmiany schematu wprowadzaj kolejnymi numerowanymi migracjami. Migracje należy wykonywać dokładnie raz i zapisywać ich zastosowanie w dokumentacji wdrożenia; repozytorium nie ma jeszcze automatycznego rejestru migracji.
+
+
+
+## Trwały rejestr ról Discord — migracja 0009
+
+Migracja 0009_role_grants.sql dodaje rejestr operacji grant/revoke. Klucz logiczny obejmuje kanał Kick, serwer Discord, użytkownika Discord, stabilny Kick User ID i rolę. Tabela zawiera intencję desired_state, generację operacji, licznik prób, termin retry, lease oraz czasy potwierdzenia grant/revoke. Tokeny OAuth i sekrety nie są przechowywane.
+
+account_links, guild_configs, subscriptions i audit_log pozostają źródłami prawdy dla powiązania, konfiguracji, uprawnienia i historii. role_grants jest trwałą kolejką/rejestrem skutków ubocznych Discord API. Unikalność jest ograniczona do pełnej tożsamości w obrębie kanału i serwera. FK ON DELETE RESTRICT chroni rejestr przed kaskadowym usunięciem wraz z kanałem.
+
+Worker udostępnia autoryzowane endpointy dla konfiguracji roli, kolejki, claim/result, globalnego i członkowego reconcile, wake po ponownym dołączeniu oraz unlink. Bot pobiera kolejkę keyset-paginacją, przejmuje lease i weryfikuje wynik przez Discord REST. Szczegóły stanów, procedury unlink, retry, awarii i rollbacku znajdują się w docs/role-grants.md.
 
 ## Budżet zapytań D1 dla migratora
 
@@ -63,9 +76,9 @@ Lokalnie ustaw te same zmienne środowiskowe i uruchom `npm test`. Test używa w
 
 ## Kolejność bezpiecznego przełączenia
 
-**Kolejność przygotowania cutoveru:** najpierw zastosuj migracje D1 `0001`–`0008` w środowisku docelowym, następnie wykonaj wdrożenie przygotowawcze Workera z `D1_ENABLED=false` i `MIGRATION_WRITE_FREEZE=false`, bindingami `DB`, `SUBS_KV` i `OAUTH_TOKENS`, migracją klasy Durable Object `v1` oraz stałą `KICK_BROADCASTER_ID`. Wdrożenie przygotowawcze aktualizuje kod i uruchamia wymagane Durable Objects, ale nadal obsługuje subskrypcje i powiązania przez KV — nie jest przełączeniem danych. Sprawdź health endpointy i logi. Od wydania ostatniego linku OAuth utworzonego przez poprzednią wersję odczekaj co najmniej 10 minut albo unieważnij te linki i wygeneruj je ponownie, ponieważ nowe jednorazowe stany OAuth są przechowywane w DO, a nie w KV. Następnie wykonuj kroki poniżej w podanej kolejności. Osobny staging jest niedostępny i nie będzie tworzony; nie uruchamiaj poleceń z `wrangler.staging.toml`. Nie wykonuj żadnego deployu w ramach tej procedury bez osobnej, jawnej zgody.
+**Kolejność przygotowania cutoveru:** najpierw zastosuj migracje D1 `0001`–`0009` w środowisku docelowym, następnie wykonaj wdrożenie przygotowawcze Workera z `D1_ENABLED=false` i `MIGRATION_WRITE_FREEZE=false`, bindingami `DB`, `SUBS_KV` i `OAUTH_TOKENS`, migracją klasy Durable Object `v1` oraz stałą `KICK_BROADCASTER_ID`. Wdrożenie przygotowawcze aktualizuje kod i uruchamia wymagane Durable Objects, ale nadal obsługuje subskrypcje i powiązania przez KV — nie jest przełączeniem danych. Sprawdź health endpointy i logi. Od wydania ostatniego linku OAuth utworzonego przez poprzednią wersję odczekaj co najmniej 10 minut albo unieważnij te linki i wygeneruj je ponownie, ponieważ nowe jednorazowe stany OAuth są przechowywane w DO, a nie w KV. Następnie wykonuj kroki poniżej w podanej kolejności. Osobny staging jest niedostępny i nie będzie tworzony; nie uruchamiaj poleceń z `wrangler.staging.toml`. Nie wykonuj żadnego deployu w ramach tej procedury bez osobnej, jawnej zgody.
 
-1. Zastosuj migracje D1 `0001` → `0002` → `0003` → `0004` → `0005` → `0006` → `0007` → `0008` w środowisku docelowym.
+1. Zastosuj migracje D1 `0001` → `0002` → `0003` → `0004` → `0005` → `0006` → `0007` → `0008` → `0009` w środowisku docelowym.
 2. Wdroż wersję przygotowawczą z `D1_ENABLED=false`, `MIGRATION_WRITE_FREEZE=false`, bindingami `DB`, `SUBS_KV`, `OAUTH_TOKENS` i stabilnym `KICK_BROADCASTER_ID`. To nie jest cutover danych. Nie uruchamiaj tego wdrożenia w ramach audytu; wymaga osobnej zgody.
 3. Włącz `MIGRATION_WRITE_FREEZE=true` i wdroż konfigurację freeze. Wyłącz gradual deployments. Potwierdź w panelu Cloudflare, że wszystkie instancje obsługujące ruch korzystają z wersji zawierającej globalny registry i latch DO oraz że poprzednia wersja nie obsługuje już żądań.
 4. Odczekaj co najmniej 2 minuty od zakończenia wdrożenia freeze i potwierdzenia wycofania poprzednich wersji. Sam upływ czasu nie zastępuje weryfikacji wersji. Utrzymuj freeze.

@@ -89,16 +89,73 @@ export function utworzRepozytoriumD1(db) {
       const role = wymagajId(roleId, 'ID roli Discord');
       const actor = actorId == null ? null : wymagajId(actorId, 'ID administratora');
       const teraz = Date.now();
-      const wynik = await db.prepare(`
-        INSERT INTO guild_configs
-          (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(broadcaster_id, guild_id) DO UPDATE SET
-          subscriber_role_id = excluded.subscriber_role_id,
-          configured_by_discord_id = excluded.configured_by_discord_id,
-          updated_at_ms = excluded.updated_at_ms
-      `).bind(kanal, guild, role, actor, teraz, teraz).run();
-      sprawdzWynik(wynik, 'Zapis konfiguracji roli');
+      const wynik = await db.batch([
+        // Zachowaj poprzednią rolę jako osobne zadania revoke przed zmianą konfiguracji.
+        db.prepare(`
+          INSERT INTO role_grants
+            (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+             status, desired_state, operation_generation, attempt_count, next_retry_at_ms,
+             created_at_ms, updated_at_ms)
+          SELECT al.broadcaster_id, gc.guild_id, al.discord_user_id, al.kick_user_id,
+                 gc.subscriber_role_id, 'pending_revoke', 'revoke', 1, 0, 0, ?, ?
+          FROM account_links al
+          JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
+          WHERE al.broadcaster_id = ? AND gc.guild_id = ? AND gc.subscriber_role_id <> ?
+          ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
+          DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
+            operation_generation = role_grants.operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_expires_at_ms ELSE NULL END,
+            updated_at_ms = excluded.updated_at_ms
+        `).bind(teraz, teraz, kanal, guild, role, teraz, teraz),
+        db.prepare(`
+          INSERT INTO guild_configs
+            (broadcaster_id, guild_id, subscriber_role_id, configured_by_discord_id, created_at_ms, updated_at_ms)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(broadcaster_id, guild_id) DO UPDATE SET
+            subscriber_role_id = excluded.subscriber_role_id,
+            configured_by_discord_id = excluded.configured_by_discord_id,
+            updated_at_ms = excluded.updated_at_ms
+        `).bind(kanal, guild, role, actor, teraz, teraz),
+        // Nowa rola dostaje grant wyłącznie przy potwierdzonej aktywnej subskrypcji.
+        db.prepare(`
+          INSERT INTO role_grants
+            (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+             status, desired_state, operation_generation, attempt_count, next_retry_at_ms,
+             created_at_ms, updated_at_ms)
+          SELECT al.broadcaster_id, gc.guild_id, al.discord_user_id, al.kick_user_id,
+                 gc.subscriber_role_id, 'pending_grant', 'grant', 1, 0, 0, ?, ?
+          FROM account_links al
+          JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
+          WHERE al.broadcaster_id = ? AND gc.guild_id = ?
+            AND EXISTS (
+              SELECT 1 FROM subscriptions sub
+              WHERE sub.broadcaster_id = al.broadcaster_id
+                AND sub.kick_user_id = al.kick_user_id
+                AND sub.expires_at_ms > ?
+                AND sub.source IN (
+                  'channel.subscription.new', 'channel.subscription.renewal',
+                  'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+                )
+            )
+          ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
+          DO UPDATE SET status = 'pending_grant', desired_state = 'grant',
+            operation_generation = role_grants.operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_expires_at_ms ELSE NULL END,
+            updated_at_ms = excluded.updated_at_ms
+          WHERE role_grants.desired_state IS NOT excluded.desired_state
+        `).bind(teraz, teraz, kanal, guild, teraz, teraz, teraz),
+        przygotujAudyt(db, {
+          broadcasterId: kanal, actorType: actor ? 'admin' : 'system',
+          actorId: actor, action: 'guild.role_configured',
+          targetType: 'guild', targetId: guild,
+          metadata: { subscriber_role_id: role },
+        }),
+      ]);
+      wynik.forEach((element, i) => sprawdzWynik(element, `Zapis konfiguracji roli (operacja ${i + 1})`));
     },
 
     async pobierzRole({ broadcasterId, guildId }) {
@@ -116,6 +173,25 @@ export function utworzRepozytoriumD1(db) {
       const nick = normalizujNick(kickUsername);
       const teraz = Date.now();
       const polecenia = [
+        // Zachowaj stare Kick ID i wygeneruj trwały revoke dla każdej skonfigurowanej gildii.
+        db.prepare(`
+          INSERT INTO role_grants
+            (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+             status, desired_state, operation_generation, attempt_count, next_retry_at_ms,
+             created_at_ms, updated_at_ms)
+          SELECT al.broadcaster_id, gc.guild_id, al.discord_user_id, al.kick_user_id,
+                 gc.subscriber_role_id, 'pending_revoke', 'revoke', 1, 0, 0, ?, ?
+          FROM account_links al
+          JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
+          WHERE al.broadcaster_id = ? AND al.discord_user_id = ?
+          ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
+          DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
+            operation_generation = role_grants.operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_expires_at_ms ELSE NULL END,
+            updated_at_ms = excluded.updated_at_ms
+        `).bind(teraz, teraz, kanal, discord, teraz, teraz),
         db.prepare('DELETE FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?').bind(kanal, discord),
         db.prepare(`
           INSERT INTO account_links
@@ -137,14 +213,41 @@ export function utworzRepozytoriumD1(db) {
               WHERE broadcaster_id = ? AND kick_username = ? COLLATE NOCASE
             ) = 1
         `).bind(kick, kanal, nick, kanal, discord, kick, nick, kanal, nick),
-        // Reconnect is authoritative for the current username of this stable Kick ID.
-        // Keep expiry/source untouched; only refresh the display/search username.
         db.prepare(`
           UPDATE subscriptions
           SET kick_username = ?, updated_at_ms = ?
           WHERE broadcaster_id = ? AND kick_user_id = ?
             AND kick_username IS NOT ?
         `).bind(nick, teraz, kanal, kick, nick),
+        // Grant jest tworzony wyłącznie dla wiarygodnej, aktualnie aktywnej subskrypcji.
+        db.prepare(`
+          INSERT INTO role_grants
+            (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+             status, desired_state, operation_generation, attempt_count, next_retry_at_ms,
+             created_at_ms, updated_at_ms)
+          SELECT al.broadcaster_id, gc.guild_id, al.discord_user_id, al.kick_user_id,
+                 gc.subscriber_role_id, 'pending_grant', 'grant', 1, 0, 0, ?, ?
+          FROM account_links al
+          JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
+          WHERE al.broadcaster_id = ? AND al.discord_user_id = ? AND al.kick_user_id = ?
+            AND EXISTS (
+              SELECT 1 FROM subscriptions sub
+              WHERE sub.broadcaster_id = al.broadcaster_id
+                AND sub.kick_user_id = al.kick_user_id
+                AND sub.expires_at_ms > ?
+                AND sub.source IN (
+                  'channel.subscription.new', 'channel.subscription.renewal',
+                  'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+                )
+            )
+          ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
+          DO UPDATE SET status = 'pending_grant', desired_state = 'grant',
+            operation_generation = role_grants.operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_expires_at_ms ELSE NULL END,
+            updated_at_ms = excluded.updated_at_ms
+        `).bind(teraz, teraz, kanal, discord, kick, teraz, teraz, teraz),
         przygotujAudyt(db, {
           broadcasterId: kanal, actorType: actorId ? 'admin' : 'discord_user',
           actorId: actorId || discord, action: 'account.linked',
@@ -152,7 +255,7 @@ export function utworzRepozytoriumD1(db) {
           metadata: { kick_user_id: kick, kick_username: nick },
         }),
       ];
-      // D1 batch wykonuje zestaw atomowo. Konflikt unikalnego kick_user_id wycofa także DELETE.
+      // Link, stary revoke, warunkowy nowy grant i audit są jedną transakcją D1.
       const wyniki = await db.batch(polecenia);
       wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Łączenie kont (operacja ${i + 1})`));
     },
@@ -180,18 +283,372 @@ export function utworzRepozytoriumD1(db) {
       return Number(wynik.meta?.changes || 0);
     },
 
-    async odlaczKonto({ broadcasterId, discordUserId, actorId }) {
+    async odlaczKonto({ broadcasterId, discordUserId, expectedKickUserId }) {
       const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const discord = wymagajId(discordUserId, 'ID użytkownika Discord');
+      const kick = wymagajId(expectedKickUserId, 'Oczekiwany Kick User ID');
+      const teraz = Date.now();
+      const metadata = JSON.stringify({ kick_user_id: kick });
       const wynik = await db.batch([
-        db.prepare('DELETE FROM account_links WHERE broadcaster_id = ? AND discord_user_id = ?').bind(kanal, discord),
-        przygotujAudyt(db, {
-          broadcasterId: kanal, actorType: actorId ? 'admin' : 'discord_user',
-          actorId: actorId || discord, action: 'account.unlinked',
-          targetType: 'discord_user', targetId: discord,
-        }),
+        db.prepare(`
+          INSERT INTO role_grants
+            (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+             status, desired_state, operation_generation, attempt_count, next_retry_at_ms,
+             created_at_ms, updated_at_ms)
+          SELECT al.broadcaster_id, gc.guild_id, al.discord_user_id, al.kick_user_id,
+                 gc.subscriber_role_id, 'pending_revoke', 'revoke', 1, 0, 0, ?, ?
+          FROM account_links al
+          JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
+          WHERE al.broadcaster_id = ? AND al.discord_user_id = ? AND al.kick_user_id = ?
+          ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
+          DO UPDATE SET status = 'pending_revoke', desired_state = 'revoke',
+            operation_generation = role_grants.operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_expires_at_ms ELSE NULL END,
+            updated_at_ms = excluded.updated_at_ms
+        `).bind(teraz, teraz, kanal, discord, kick, teraz, teraz),
+        db.prepare(`
+          INSERT INTO audit_log
+            (broadcaster_id, actor_type, actor_id, action, target_type, target_id, metadata_json, created_at_ms)
+          SELECT broadcaster_id, 'discord_user', discord_user_id, 'account.unlinked',
+                 'discord_user', discord_user_id, ?, ?
+          FROM account_links
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND kick_user_id = ?
+        `).bind(metadata, teraz, kanal, discord, kick),
+        db.prepare(`
+          DELETE FROM account_links
+          WHERE broadcaster_id = ? AND discord_user_id = ? AND kick_user_id = ?
+        `).bind(kanal, discord, kick),
       ]);
       wynik.forEach((element, i) => sprawdzWynik(element, `Odłączanie kont (operacja ${i + 1})`));
+      return Number(wynik[2]?.meta?.changes || 0) === 1;
+    },
+
+    async uzgodnijRoleSubskrybentow({ broadcasterId, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(now) || now < 0) throw new TypeError('Nieprawidłowy czas uzgadniania ról.');
+      const wynik = await db.prepare(`
+        INSERT INTO role_grants
+          (broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+           status, desired_state, operation_generation, attempt_count, next_retry_at_ms,
+           created_at_ms, updated_at_ms)
+        SELECT al.broadcaster_id, gc.guild_id, al.discord_user_id, al.kick_user_id,
+               gc.subscriber_role_id,
+               CASE WHEN EXISTS (
+                 SELECT 1 FROM subscriptions sub
+                 WHERE sub.broadcaster_id = al.broadcaster_id
+                   AND sub.kick_user_id = al.kick_user_id
+                   AND sub.expires_at_ms > ?
+                   AND sub.source IN (
+                     'channel.subscription.new', 'channel.subscription.renewal',
+                     'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+                   )
+               ) THEN 'pending_grant' ELSE 'pending_revoke' END,
+               CASE WHEN EXISTS (
+                 SELECT 1 FROM subscriptions sub
+                 WHERE sub.broadcaster_id = al.broadcaster_id
+                   AND sub.kick_user_id = al.kick_user_id
+                   AND sub.expires_at_ms > ?
+                   AND sub.source IN (
+                     'channel.subscription.new', 'channel.subscription.renewal',
+                     'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+                   )
+               ) THEN 'grant' ELSE 'revoke' END,
+               1, 0, 0, ?, ?
+        FROM account_links al
+        JOIN guild_configs gc ON gc.broadcaster_id = al.broadcaster_id
+        WHERE al.broadcaster_id = ?
+          AND EXISTS (
+            SELECT 1 FROM subscriptions sub
+            WHERE sub.broadcaster_id = al.broadcaster_id
+              AND sub.kick_user_id = al.kick_user_id
+              AND sub.source IN (
+                'channel.subscription.new', 'channel.subscription.renewal',
+                'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+              )
+          )
+        ON CONFLICT(broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id)
+        DO UPDATE SET
+          status = CASE WHEN excluded.desired_state = 'grant' THEN 'pending_grant' ELSE 'pending_revoke' END,
+          desired_state = excluded.desired_state,
+          operation_generation = role_grants.operation_generation + 1,
+          attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+          lease_token = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_token ELSE NULL END,
+          lease_expires_at_ms = CASE WHEN role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ? THEN role_grants.lease_expires_at_ms ELSE NULL END,
+          updated_at_ms = excluded.updated_at_ms
+        WHERE role_grants.desired_state IS NOT excluded.desired_state
+      `).bind(now, now, now, now, kanal, now, now).run();
+      sprawdzWynik(wynik, 'Uzgadnianie trwałego rejestru ról');
+      return Number(wynik.meta?.changes || 0);
+    },
+
+    async uzgodnijRoleSubskrybenta({ broadcasterId, guildId, discordUserId, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const guild = wymagajId(guildId, 'ID serwera Discord');
+      const discord = wymagajId(discordUserId, 'ID użytkownika Discord');
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(now) || now < 0) throw new TypeError('Nieprawidłowy czas uzgadniania ról członka.');
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = CASE WHEN EXISTS (
+              SELECT 1 FROM subscriptions sub
+              WHERE sub.broadcaster_id = role_grants.broadcaster_id
+                AND sub.kick_user_id = role_grants.kick_user_id
+                AND sub.expires_at_ms > ?
+                AND sub.source IN (
+                  'channel.subscription.new', 'channel.subscription.renewal',
+                  'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+                )
+            ) THEN 'pending_grant' ELSE 'pending_revoke' END,
+            desired_state = CASE WHEN EXISTS (
+              SELECT 1 FROM subscriptions sub
+              WHERE sub.broadcaster_id = role_grants.broadcaster_id
+                AND sub.kick_user_id = role_grants.kick_user_id
+                AND sub.expires_at_ms > ?
+                AND sub.source IN (
+                  'channel.subscription.new', 'channel.subscription.renewal',
+                  'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+                )
+            ) THEN 'grant' ELSE 'revoke' END,
+            operation_generation = operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            lease_token = CASE WHEN lease_token IS NOT NULL AND lease_expires_at_ms > ? THEN lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN lease_token IS NOT NULL AND lease_expires_at_ms > ? THEN lease_expires_at_ms ELSE NULL END,
+            updated_at_ms = ?
+        WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ?
+          AND role_id = (
+            SELECT gc.subscriber_role_id FROM guild_configs gc
+            WHERE gc.broadcaster_id = role_grants.broadcaster_id
+              AND gc.guild_id = role_grants.guild_id
+          )
+          AND EXISTS (
+            SELECT 1 FROM account_links al
+            WHERE al.broadcaster_id = role_grants.broadcaster_id
+              AND al.discord_user_id = role_grants.discord_user_id
+              AND al.kick_user_id = role_grants.kick_user_id
+          )
+          AND EXISTS (
+            SELECT 1 FROM subscriptions sub
+            WHERE sub.broadcaster_id = role_grants.broadcaster_id
+              AND sub.kick_user_id = role_grants.kick_user_id
+              AND sub.source IN (
+                'channel.subscription.new', 'channel.subscription.renewal',
+                'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+              )
+          )
+          AND desired_state <> CASE WHEN EXISTS (
+            SELECT 1 FROM subscriptions sub
+            WHERE sub.broadcaster_id = role_grants.broadcaster_id
+              AND sub.kick_user_id = role_grants.kick_user_id
+              AND sub.expires_at_ms > ?
+              AND sub.source IN (
+                'channel.subscription.new', 'channel.subscription.renewal',
+                'channel.subscription.gifts', 'gift', 'new', 'renewal', 'admin'
+              )
+          ) THEN 'grant' ELSE 'revoke' END
+      `).bind(now, now, now, now, now, kanal, guild, discord, now).run();
+      sprawdzWynik(wynik, 'Uzgadnianie roli pojedynczego członka');
+      return Number(wynik.meta?.changes || 0);
+    },
+
+    async obudzZadaniaRoli({ broadcasterId, guildId, discordUserId, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const guild = wymagajId(guildId, 'ID serwera Discord');
+      const discord = wymagajId(discordUserId, 'ID użytkownika Discord');
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(now) || now < 0) throw new TypeError('Nieprawidłowy czas wznowienia zadania roli.');
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET status = 'pending_grant', operation_generation = operation_generation + 1,
+            attempt_count = 0, next_retry_at_ms = 0, last_error = NULL,
+            updated_at_ms = ?
+        WHERE broadcaster_id = ? AND guild_id = ? AND discord_user_id = ?
+          AND desired_state = 'grant' AND status IN ('granted', 'retry')
+      `).bind(now, kanal, guild, discord).run();
+      sprawdzWynik(wynik, 'Wznowienie grantów po ponownym dołączeniu użytkownika');
+      return Number(wynik.meta?.changes || 0);
+    },
+
+    async pobierzOczekujaceRole({ broadcasterId, limit = 50, afterId = 0, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const bezpiecznyLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 50));
+      const cursor = Number(afterId);
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(now) || now < 0) {
+        throw new TypeError('Nieprawidłowy kursor lub czas kolejki ról.');
+      }
+      const wynik = await db.prepare(`
+        SELECT id, broadcaster_id, guild_id, discord_user_id, kick_user_id, role_id,
+               status, desired_state, operation_generation, attempt_count, next_retry_at_ms
+        FROM role_grants
+        WHERE broadcaster_id = ?
+          AND status IN ('pending_grant', 'pending_revoke', 'retry')
+          AND next_retry_at_ms <= ?
+          AND (lease_token IS NULL OR lease_expires_at_ms <= ?)
+          AND id > ?
+        ORDER BY id LIMIT ?
+      `).bind(kanal, now, now, cursor, bezpiecznyLimit).all();
+      return wynik?.results || [];
+    },
+
+    async przejmijZadanieRoli({ broadcasterId, id, generation, leaseToken, leaseMs = 60_000, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const rowId = Number(id);
+      const gen = Number(generation);
+      const lease = String(leaseToken || '');
+      const duration = Number(leaseMs);
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(rowId) || rowId <= 0 || !Number.isSafeInteger(gen) || gen <= 0
+        || !/^[A-Za-z0-9_-]{20,200}$/.test(lease)
+        || !Number.isSafeInteger(duration) || duration < 5_000 || duration > 120_000
+        || !Number.isSafeInteger(now) || now < 0) {
+        throw new TypeError('Nieprawidłowe dane przejęcia zadania roli.');
+      }
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET lease_token = ?, lease_expires_at_ms = ?, updated_at_ms = ?
+        WHERE broadcaster_id = ? AND id = ? AND operation_generation = ?
+          AND status IN ('pending_grant', 'pending_revoke', 'retry')
+          AND next_retry_at_ms <= ?
+          AND (lease_token IS NULL OR lease_expires_at_ms <= ?)
+          -- One active mutation per Discord member and guild, across all Kick identities/roles.
+          AND NOT EXISTS (
+            SELECT 1 FROM role_grants active
+            WHERE active.guild_id = role_grants.guild_id
+              AND active.discord_user_id = role_grants.discord_user_id
+              AND active.id <> role_grants.id
+              AND active.lease_token IS NOT NULL
+              AND active.lease_expires_at_ms > ?
+          )
+          -- Never let a grant overtake a pending revoke for the same member.
+          AND (
+            role_grants.desired_state = 'revoke'
+            OR NOT EXISTS (
+              SELECT 1 FROM role_grants revoke_task
+              WHERE revoke_task.guild_id = role_grants.guild_id
+                AND revoke_task.discord_user_id = role_grants.discord_user_id
+                AND revoke_task.desired_state = 'revoke'
+                AND revoke_task.status IN ('pending_revoke', 'retry')
+            )
+          )
+      `).bind(lease, now + duration, now, kanal, rowId, gen, now, now, now).run();
+      sprawdzWynik(wynik, 'Przejęcie zadania roli');
+      return Number(wynik.meta?.changes || 0) === 1;
+    },
+
+    async odnowLeaseZadaniaRoli({ broadcasterId, id, generation, leaseToken, leaseMs = 60_000, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const rowId = Number(id);
+      const gen = Number(generation);
+      const lease = String(leaseToken || '');
+      const duration = Number(leaseMs);
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(rowId) || rowId <= 0 || !Number.isSafeInteger(gen) || gen <= 0
+        || !/^[A-Za-z0-9_-]{20,200}$/.test(lease)
+        || !Number.isSafeInteger(duration) || duration < 5_000 || duration > 120_000
+        || !Number.isSafeInteger(now) || now < 0) {
+        throw new TypeError('Nieprawidłowe dane odnowienia lease zadania roli.');
+      }
+      const wynik = await db.prepare(`
+        UPDATE role_grants
+        SET lease_expires_at_ms = ?, updated_at_ms = ?
+        WHERE broadcaster_id = ? AND id = ? AND operation_generation = ? AND lease_token = ?
+          AND lease_expires_at_ms > ?
+          AND status IN ('pending_grant', 'pending_revoke', 'retry')
+      `).bind(now + duration, now, kanal, rowId, gen, lease, now).run();
+      sprawdzWynik(wynik, 'Odnowienie lease zadania roli');
+      return Number(wynik.meta?.changes || 0) === 1;
+    },
+
+    async zwolnijStaleLeaseRoli({ broadcasterId, id, generation, leaseToken, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const rowId = Number(id);
+      const gen = Number(generation);
+      const lease = String(leaseToken || '');
+      const now = Number(teraz);
+      if (!Number.isSafeInteger(rowId) || rowId <= 0 || !Number.isSafeInteger(gen) || gen <= 0
+        || !/^[A-Za-z0-9_-]{20,200}$/.test(lease)
+        || !Number.isSafeInteger(now) || now < 0) {
+        throw new TypeError('Nieprawidłowe dane zwolnienia przestarzałego lease.');
+      }
+      const warunek = 'broadcaster_id = ? AND id = ? AND operation_generation <> ? AND lease_token = ? AND lease_expires_at_ms > ?';
+      const audyt = db.prepare(`
+        INSERT INTO audit_log
+          (broadcaster_id, actor_type, actor_id, action, target_type, target_id, metadata_json, created_at_ms)
+        SELECT broadcaster_id, 'system', NULL, 'role_grant.stale_lease_released',
+               'role_grant', CAST(id AS TEXT),
+               json_object('stale_generation', ?, 'current_generation', operation_generation), ?
+        FROM role_grants WHERE ${warunek}
+      `).bind(gen, now, kanal, rowId, gen, lease, now);
+      const aktualizacja = db.prepare(`
+        UPDATE role_grants
+        SET lease_token = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
+        WHERE ${warunek}
+      `).bind(now, kanal, rowId, gen, lease, now);
+      const wyniki = await db.batch([audyt, aktualizacja]);
+      wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Zwolnienie przestarzałego lease (operacja ${i + 1})`));
+      return Number(wyniki[1]?.meta?.changes || 0) === 1;
+    },
+
+    async zakonczZadanieRoli({ broadcasterId, id, generation, leaseToken, status, lastError = null, nextRetryAtMs = 0, leaseHoldMs = 0, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
+      const rowId = Number(id);
+      const gen = Number(generation);
+      const lease = String(leaseToken || '');
+      const dozwolone = new Set(['granted', 'revoked', 'retry', 'failed']);
+      const now = Number(teraz);
+      const retryAt = Number(nextRetryAtMs);
+      const hold = Number(leaseHoldMs);
+      const holdUntil = now + hold;
+      if (!Number.isSafeInteger(rowId) || rowId <= 0 || !Number.isSafeInteger(gen) || gen <= 0
+        || !/^[A-Za-z0-9_-]{20,200}$/.test(lease) || !dozwolone.has(status)
+        || !Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(retryAt) || retryAt < 0
+        || !Number.isSafeInteger(hold) || hold < 0 || hold > 300_000) {
+        throw new TypeError('Nieprawidłowe dane zakończenia zadania roli.');
+      }
+      const errorText = lastError == null ? null : String(lastError)
+        .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+        .replace(/\b(access_token|refresh_token|client_secret|bot_api_secret|authorization)\b\s*[:=]\s*[^,\s]+/gi, '$1=[redacted]')
+        .slice(0, 500);
+      const warunekLease = `
+        broadcaster_id = ? AND id = ? AND operation_generation = ? AND lease_token = ? AND lease_expires_at_ms > ?
+        AND ((desired_state = 'grant' AND ? = 'granted')
+          OR (desired_state = 'revoke' AND ? = 'revoked')
+          OR ? IN ('retry', 'failed'))
+      `;
+      const audyt = db.prepare(`
+        INSERT INTO audit_log
+          (broadcaster_id, actor_type, actor_id, action, target_type, target_id, metadata_json, created_at_ms)
+        SELECT broadcaster_id, 'system', NULL, ?, 'role_grant', CAST(id AS TEXT), ?, ?
+        FROM role_grants
+        WHERE ${warunekLease}
+      `).bind(
+        `role_grant.${status}`,
+        JSON.stringify({ status, operation_generation: gen, next_retry_at_ms: status === 'retry' ? retryAt : 0, lease_hold_ms: status === 'retry' ? hold : 0, last_error: errorText }),
+        now, kanal, rowId, gen, lease, now, status, status, status,
+      );
+      const aktualizacja = db.prepare(`
+        UPDATE role_grants
+        SET status = ?,
+            attempt_count = CASE WHEN ? IN ('retry', 'failed') THEN attempt_count + 1 ELSE attempt_count END,
+            next_retry_at_ms = CASE WHEN ? = 'retry' THEN ? ELSE 0 END,
+            last_error = ?,
+            granted_at_ms = CASE WHEN ? = 'granted' THEN ? ELSE granted_at_ms END,
+            revoked_at_ms = CASE WHEN ? = 'revoked' THEN ? ELSE revoked_at_ms END,
+            lease_token = CASE WHEN ? > 0 AND ? = 'retry' THEN lease_token ELSE NULL END,
+            lease_expires_at_ms = CASE WHEN ? > 0 AND ? = 'retry' THEN ? ELSE NULL END,
+            updated_at_ms = ?
+        WHERE ${warunekLease}
+      `).bind(
+        status, status, status, retryAt, errorText,
+        status, now, status, now, hold, status, hold, status, holdUntil, now,
+        kanal, rowId, gen, lease, now, status, status, status,
+      );
+      const wyniki = await db.batch([audyt, aktualizacja]);
+      wyniki.forEach((wynik, i) => sprawdzWynik(wynik, `Zapis wyniku zadania roli (operacja ${i + 1})`));
+      return Number(wyniki[1]?.meta?.changes || 0) === 1;
     },
 
     async pobierzPowiazanie({ broadcasterId, discordUserId }) {

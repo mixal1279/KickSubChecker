@@ -519,6 +519,9 @@ test('callback nie zapisuje konfiguracji ani tokenów po awarii Durable Object',
     : odpowiedzKick({ data: [{ user_id: '123456789', username: 'testowner' }] }), async () => {
     const response = await worker.fetch(request(`/callback?code=${code}&state=${state}`), env);
     assert.equal(response.status, 500);
+    const body = await response.text();
+    assert.match(body, /nie udało się potwierdzić trwałego zapisu tokenów/i);
+    assert.doesNotMatch(body, /Tokeny pozostają w Durable Object/i);
   });
   assert.equal(env.pobierzTokeny(), null);
   assert.equal(env.zdarzenia.some((x) => x.key?.startsWith('config:')), false);
@@ -544,9 +547,10 @@ test('callback OAuth widza zapisuje powiązanie przez D1', async () => {
   });
   const batch = env.d1Operacje.find(x => x.typ === 'batch');
   assert.ok(batch);
-  assert.match(batch.polecenia[0].sql, /DELETE FROM account_links/);
-  assert.match(batch.polecenia[1].sql, /INSERT INTO account_links/);
-  assert.deepEqual(batch.polecenia[1].args.slice(0, 4), [
+  assert.match(batch.polecenia[0].sql, /INSERT INTO role_grants/);
+  assert.match(batch.polecenia[1].sql, /DELETE FROM account_links/);
+  assert.match(batch.polecenia[2].sql, /INSERT INTO account_links/);
+  assert.deepEqual(batch.polecenia[2].args.slice(0, 4), [
     '123456789', '123456789012345678', '987654321', 'linkedd1user',
   ]);
 });

@@ -33,7 +33,7 @@ function utworzFakeD1({ zmiany = 1, pierwszy = null, wiersze = [] } = {}) {
       wywolania.push({ typ: 'batch', polecenia });
       return polecenia.map((_, i) => ({
         success: true,
-        meta: { changes: 1 },
+        meta: { changes: zmiany },
         results: i === polecenia.length - 1 && pierwszy ? [pierwszy] : [],
       }));
     },
@@ -70,16 +70,78 @@ test('łączenie kont jest wykonywane w jednej paczce D1', async () => {
 
   const paczka = db.wywolania.find((x) => x.typ === 'batch');
   assert.ok(paczka);
-  assert.equal(paczka.polecenia.length, 5);
-  assert.match(paczka.polecenia[0].sql, /DELETE FROM account_links/);
-  assert.match(paczka.polecenia[1].sql, /INSERT INTO account_links/);
-  assert.match(paczka.polecenia[2].sql, /UPDATE subscriptions/);
-  assert.match(paczka.polecenia[2].sql, /EXISTS \(\s*SELECT 1 FROM account_links/);
-  assert.match(paczka.polecenia[2].sql, /COUNT\(DISTINCT kick_user_id\)/);
-  assert.ok(paczka.polecenia[3].sql.includes('SET kick_username = ?, updated_at_ms = ?'));
-  assert.ok(paczka.polecenia[3].sql.includes('WHERE broadcaster_id = ? AND kick_user_id = ?'));
-  assert.deepEqual(paczka.polecenia[3].args.slice(0, 1), ['PrzykladowyNick']);
-  assert.match(paczka.polecenia[4].sql, /INSERT INTO audit_log/);
+  assert.equal(paczka.polecenia.length, 7);
+  assert.match(paczka.polecenia[0].sql, /INSERT INTO role_grants/);
+  assert.match(paczka.polecenia[0].sql, /pending_revoke/);
+  for (const statement of paczka.polecenia.filter((item) => /INSERT INTO role_grants/.test(item.sql))) {
+    assert.ok(statement.sql.includes('role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ?'));
+    assert.equal(statement.sql.split('?').length - 1, statement.args.length);
+  }
+  assert.match(paczka.polecenia[0].sql, /JOIN guild_configs/);
+  assert.match(paczka.polecenia[1].sql, /DELETE FROM account_links/);
+  assert.match(paczka.polecenia[2].sql, /INSERT INTO account_links/);
+  assert.match(paczka.polecenia[3].sql, /UPDATE subscriptions/);
+  assert.match(paczka.polecenia[3].sql, /EXISTS/);
+  assert.match(paczka.polecenia[3].sql, /COUNT\(DISTINCT kick_user_id\)/);
+  assert.match(paczka.polecenia[4].sql, /SET kick_username = \?, updated_at_ms = \?/);
+  assert.match(paczka.polecenia[4].sql, /WHERE broadcaster_id = \? AND kick_user_id = \?/);
+  assert.deepEqual(paczka.polecenia[4].args.slice(0, 1), ['PrzykladowyNick']);
+  assert.match(paczka.polecenia[5].sql, /INSERT INTO role_grants/);
+  assert.match(paczka.polecenia[5].sql, /pending_grant/);
+  assert.match(paczka.polecenia[5].sql, /sub\.expires_at_ms > \?/);
+  assert.match(paczka.polecenia[5].sql, /sub\.source IN/);
+  assert.match(paczka.polecenia[6].sql, /INSERT INTO audit_log/);
+});
+
+test('odłączanie zapisuje trwały revoke przed usunięciem powiązania w jednym batchu', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+
+  const unlinked = await repo.odlaczKonto({ broadcasterId: '12345', discordUserId: '23456', expectedKickUserId: '34567' });
+  assert.equal(unlinked, true);
+
+  const batch = db.wywolania.find((x) => x.typ === 'batch');
+  assert.ok(batch);
+  assert.equal(batch.polecenia.length, 3);
+  assert.match(batch.polecenia[0].sql, /INSERT INTO role_grants/);
+  assert.match(batch.polecenia[0].sql, /pending_revoke/);
+  assert.ok(batch.polecenia[0].sql.includes('role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ?'));
+  assert.equal(batch.polecenia[0].sql.split('?').length - 1, batch.polecenia[0].args.length);
+  assert.match(batch.polecenia[0].sql, /JOIN guild_configs/);
+  assert.match(batch.polecenia[0].sql, /al.kick_user_id = \\?/);
+  assert.match(batch.polecenia[1].sql, /INSERT INTO audit_log/);
+  assert.match(batch.polecenia[1].sql, /FROM account_links/);
+  assert.match(batch.polecenia[2].sql, /DELETE FROM account_links/);
+  assert.match(batch.polecenia[2].sql, /kick_user_id = \\?/);
+});
+
+test('zmiana konfiguracji roli zachowuje aktywne lease starych i nowych grantów', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+  await repo.ustawRole({
+    broadcasterId: '12345', guildId: '23456', roleId: '34567', actorId: '45678',
+  });
+  const batch = db.wywolania.find((item) => item.typ === 'batch');
+  assert.ok(batch);
+  const grantStatements = batch.polecenia.filter((item) => /INSERT INTO role_grants/.test(item.sql));
+  assert.equal(grantStatements.length, 2);
+  for (const statement of grantStatements) {
+    assert.ok(statement.sql.includes('role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ?'));
+    assert.equal(statement.sql.split('?').length - 1, statement.args.length);
+  }
+});
+
+test('unlink z przestarzałym Kick ID nie usuwa nowego powiązania po relinku', async () => {
+  const db = utworzFakeD1({ zmiany: 0 });
+  const repo = utworzRepozytoriumD1(db);
+  const unlinked = await repo.odlaczKonto({
+    broadcasterId: '12345', discordUserId: '23456', expectedKickUserId: '999999',
+  });
+  assert.equal(unlinked, false);
+  const batch = db.wywolania[0];
+  assert.match(batch.polecenia[0].sql, /al.kick_user_id = \\?/);
+  assert.match(batch.polecenia[1].sql, /kick_user_id = \\?/);
+  assert.match(batch.polecenia[2].sql, /kick_user_id = \\?/);
 });
 
 test('odrzuca niepoprawne ID i nick przed wykonaniem SQL', async () => {
@@ -151,6 +213,216 @@ test('legacy_unknown i nieznane źródło nigdy nie potwierdzają statusu subskr
     assert.deepEqual(status, { status: 'unknown', subscribed: null, expires_at_ms: null });
   }
 });
+
+test('uzgadnianie tworzy intencję revoke dla braku aktywnej subskrypcji i nie ufa legacy_unknown', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+  await repo.uzgodnijRoleSubskrybentow({ broadcasterId: '12345', teraz: 2_000_000 });
+  const sql = db.wywolania[0].sql;
+  assert.match(sql, /INSERT INTO role_grants/);
+  assert.match(sql, /THEN 'pending_grant' ELSE 'pending_revoke'/);
+  assert.match(sql, /THEN 'grant' ELSE 'revoke'/);
+  assert.match(sql, /expires_at_ms > \?/);
+  assert.match(sql, /source IN/);
+  assert.match(sql, /WHERE role_grants.desired_state IS NOT excluded.desired_state/);
+  assert.ok(sql.includes('role_grants.lease_token IS NOT NULL AND role_grants.lease_expires_at_ms > ?'));
+  assert.equal(sql.split('?').length - 1, db.wywolania[0].args.length, 'Każdy placeholder SQL musi mieć dokładnie jeden bind.');
+  assert.deepEqual(db.wywolania[0].args, [2_000_000, 2_000_000, 2_000_000, 2_000_000, '12345', 2_000_000, 2_000_000]);
+});
+
+test('targeted reconcile is scoped to the current link, guild role and trusted subscription', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+  const changed = await repo.uzgodnijRoleSubskrybenta({
+    broadcasterId: '12345', guildId: '23456', discordUserId: '34567', teraz: 9000,
+  });
+  assert.equal(changed, 1);
+  const sql = db.wywolania[0].sql;
+  assert.match(sql, /UPDATE role_grants/);
+  assert.match(sql, /role_id = \(/);
+  assert.match(sql, /FROM guild_configs gc/);
+  assert.match(sql, /FROM account_links al/);
+  assert.match(sql, /sub\.expires_at_ms > \?/);
+  assert.match(sql, /source IN/);
+  assert.match(sql, /desired_state <> CASE WHEN EXISTS/);
+  assert.ok(sql.includes('lease_token IS NOT NULL AND lease_expires_at_ms > ?'));
+  assert.equal((sql.match(/\?/g) || []).length, db.wywolania[0].args.length, 'Każdy placeholder SQL musi mieć dokładnie jeden bind.');
+  assert.deepEqual(db.wywolania[0].args, [9000, 9000, 9000, 9000, 9000, '12345', '23456', '34567', 9000]);
+});
+
+test('wake po ponownym dołączeniu wznowi grant dla aktualnego członka i serwera', async () => {
+  const db = utworzFakeD1({ zmiany: 2 });
+  const repo = utworzRepozytoriumD1(db);
+  const woken = await repo.obudzZadaniaRoli({
+    broadcasterId: '12345', guildId: '23456', discordUserId: '34567', teraz: 9000,
+  });
+  assert.equal(woken, 2);
+  assert.match(db.wywolania[0].sql, /desired_state = 'grant'/);
+  assert.match(db.wywolania[0].sql, /status IN/);
+  assert.match(db.wywolania[0].sql, /next_retry_at_ms = 0/);
+  assert.match(db.wywolania[0].sql, /attempt_count = 0/);
+  assert.match(db.wywolania[0].sql, /last_error = NULL/);
+  assert.match(db.wywolania[0].sql, /operation_generation = operation_generation \+ 1/);
+  assert.deepEqual(db.wywolania[0].args, [9000, '12345', '23456', '34567']);
+});
+
+test('pobieranie kolejki ról filtruje due work, wygasłe lease i używa keyset', async () => {
+  const db = utworzFakeD1({ wiersze: [{ id: 8, desired_state: 'revoke' }] });
+  const repo = utworzRepozytoriumD1(db);
+  const rows = await repo.pobierzOczekujaceRole({ broadcasterId: '12345', limit: 20, afterId: 7, teraz: 1000 });
+  assert.equal(rows.length, 1);
+  assert.match(db.wywolania[0].sql, /next_retry_at_ms <= \?/);
+  assert.match(db.wywolania[0].sql, /lease_expires_at_ms <= \?/);
+  assert.match(db.wywolania[0].sql, /id > \?/);
+  assert.doesNotMatch(db.wywolania[0].sql, /OFFSET/i);
+  assert.deepEqual(db.wywolania[0].args, ['12345', 1000, 1000, 7, 20]);
+});
+
+test('claim zadania roli jest ograniczony do kanału i fenced przez generację oraz wygaśnięcie lease', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+  const claimed = await repo.przejmijZadanieRoli({
+    broadcasterId: '12345', id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    leaseMs: 60_000, teraz: 5000,
+  });
+  assert.equal(claimed, true);
+  assert.match(db.wywolania[0].sql, /WHERE broadcaster_id = \? AND id = \? AND operation_generation/);
+  assert.match(db.wywolania[0].sql, /lease_token IS NULL OR lease_expires_at_ms/);
+  assert.match(db.wywolania[0].sql, /active.discord_user_id = role_grants.discord_user_id/);
+  assert.match(db.wywolania[0].sql, /revoke_task.desired_state = 'revoke'/);
+  assert.deepEqual(db.wywolania[0].args, [
+    'abcdefghijklmnopqrstuvwx123456', 65000, 5000, '12345', 12, 4, 5000, 5000, 5000,
+  ]);
+});
+
+test('heartbeat lease jest ograniczony do kanału, zadania, generacji, tokena i niewygasłego lease', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+
+  const renewed = await repo.odnowLeaseZadaniaRoli({
+    broadcasterId: '12345',
+    id: 12,
+    generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    leaseMs: 60_000,
+    teraz: 5_000,
+  });
+
+  assert.equal(renewed, true);
+  assert.equal(db.wywolania.length, 1);
+  assert.match(db.wywolania[0].sql, /WHERE broadcaster_id = \? AND id = \? AND operation_generation = \? AND lease_token = \?/);
+  assert.match(db.wywolania[0].sql, /lease_expires_at_ms > \?/);
+  assert.match(db.wywolania[0].sql, /status IN \('pending_grant', 'pending_revoke', 'retry'\)/);
+  assert.deepEqual(db.wywolania[0].args, [
+    65_000, 5_000, '12345', 12, 4,
+    'abcdefghijklmnopqrstuvwx123456', 5_000,
+  ]);
+});
+
+test('heartbeat lease zwraca false dla utraconego lease i odrzuca błędne dane', async () => {
+  const db = utworzFakeD1({ zmiany: 0 });
+  const repo = utworzRepozytoriumD1(db);
+  const input = {
+    broadcasterId: '12345', id: 12, generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456', leaseMs: 60_000, teraz: 5_000,
+  };
+
+  assert.equal(await repo.odnowLeaseZadaniaRoli(input), false);
+  await assert.rejects(repo.odnowLeaseZadaniaRoli({ ...input, broadcasterId: '' }), /ID kanału Kick/);
+  await assert.rejects(repo.odnowLeaseZadaniaRoli({ ...input, generation: 0 }), /odnowienia lease/);
+  await assert.rejects(repo.odnowLeaseZadaniaRoli({ ...input, leaseToken: 'wrong' }), /odnowienia lease/);
+  await assert.rejects(repo.odnowLeaseZadaniaRoli({ ...input, leaseMs: 4_999 }), /odnowienia lease/);
+});
+
+test('wynik zadania roli zapisuje status i audyt tylko dla zgodnego lease/generacji', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+  const saved = await repo.zakonczZadanieRoli({
+    broadcasterId: '123456789',
+    id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    status: 'revoked', teraz: 9000,
+  });
+  assert.equal(saved, true);
+  const batch = db.wywolania[0];
+  assert.equal(batch.typ, 'batch');
+  assert.equal(batch.polecenia.length, 2);
+  assert.match(batch.polecenia[0].sql, /INSERT INTO audit_log/);
+  assert.match(batch.polecenia[0].sql, /role_grant/);
+  assert.match(batch.polecenia[0].sql, /operation_generation = \\?/);
+  assert.match(batch.polecenia[0].sql, /lease_token = \\?/);
+  assert.match(batch.polecenia[0].sql, /lease_expires_at_ms > \\?/);
+  assert.match(batch.polecenia[1].sql, /UPDATE role_grants/);
+  assert.match(batch.polecenia[1].sql, /desired_state = 'revoke'/);
+  assert.deepEqual(batch.polecenia[1].args, [
+    'revoked', 'revoked', 'revoked', 0, null,
+    'revoked', 9000, 'revoked', 9000, 0, 'revoked', 0, 'revoked', 9000, 9000,
+    '123456789', 12, 4, 'abcdefghijklmnopqrstuvwx123456', 9000, 'revoked', 'revoked', 'revoked',
+  ]);
+});
+
+test('błędy Discord są redagowane przed zapisem w role_grants i audit_log', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+  await repo.zakonczZadanieRoli({
+    broadcasterId: '123456789',
+    id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    status: 'retry', lastError: 'Bearer secret123 access_token=private-token',
+    nextRetryAtMs: 12000, teraz: 9000,
+  });
+  const batch = db.wywolania[0];
+  const metadata = JSON.parse(batch.polecenia[0].args[1]);
+  assert.equal(metadata.last_error, 'Bearer [redacted] access_token=[redacted]');
+  assert.equal(batch.polecenia[1].args[4], 'Bearer [redacted] access_token=[redacted]');
+});
+
+test('zwolnienie lease jest możliwe tylko dla nowszej generacji i zapisuje audyt', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+  const released = await repo.zwolnijStaleLeaseRoli({
+    broadcasterId: '12345', id: 12, generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456', teraz: 9000,
+  });
+  assert.equal(released, true);
+  const batch = db.wywolania[0];
+  assert.equal(batch.polecenia.length, 2);
+  assert.match(batch.polecenia[0].sql, /role_grant\.stale_lease_released/);
+  assert.match(batch.polecenia[0].sql, /operation_generation <>/);
+  assert.match(batch.polecenia[1].sql, /lease_token =/);
+  assert.match(batch.polecenia[1].sql, /operation_generation <> \\?/);
+  assert.deepEqual(batch.polecenia[1].args, [
+    9000, '12345', 12, 4, 'abcdefghijklmnopqrstuvwx123456', 9000,
+  ]);
+});
+
+test('ambiguous retry retains the member lease through a bounded quarantine window', async () => {
+  const db = utworzFakeD1();
+  const repo = utworzRepozytoriumD1(db);
+  await repo.zakonczZadanieRoli({
+    broadcasterId: '123456789',
+    id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    status: 'retry', nextRetryAtMs: 10000, leaseHoldMs: 120000, teraz: 9000,
+  });
+  const batch = db.wywolania[0];
+  const metadata = JSON.parse(batch.polecenia[0].args[1]);
+  assert.equal(metadata.lease_hold_ms, 120000);
+  assert.match(batch.polecenia[1].sql, /lease_token = CASE WHEN/);
+  assert.match(batch.polecenia[1].sql, /lease_expires_at_ms = CASE WHEN/);
+  assert.equal(batch.polecenia[1].args[13], 129000);
+});
+
+test('spóźniony wynik nie zapisuje audytu ani stanu bez aktywnego lease', async () => {
+  const db = utworzFakeD1({ zmiany: 0 });
+  const repo = utworzRepozytoriumD1(db);
+  const saved = await repo.zakonczZadanieRoli({
+    broadcasterId: '123456789',
+    id: 12, generation: 3, leaseToken: 'abcdefghijklmnopqrstuvwx123456',
+    status: 'revoked', teraz: 9000,
+  });
+  assert.equal(saved, false);
+  assert.match(db.wywolania[0].polecenia[0].sql, /lease_token = \\?/);
+  assert.match(db.wywolania[0].polecenia[1].sql, /operation_generation = \\?/);
+});
+
 
 test('paginacja powiązań D1 używa stabilnego kursora keyset', async () => {
   const db = utworzFakeD1({ wiersze: [{
@@ -847,4 +1119,54 @@ test('atomowe przygotowanie migracji propaguje awarię D1 batch po poprawnym prz
   }), /D1 batch unavailable/);
   assert.equal(prepareCalls, 2);
   assert.equal(batchCalls, 1);
+});
+
+test('heartbeat lease jest ograniczony do kanału, generacji, tokena i aktywnego terminu', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+  const renewed = await repo.odnowLeaseZadaniaRoli({
+    broadcasterId: '12345', id: 12, generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456', leaseMs: 60_000, teraz: 9000,
+  });
+  assert.equal(renewed, true);
+  assert.match(db.wywolania[0].sql, /broadcaster_id = \?/);
+  assert.match(db.wywolania[0].sql, /operation_generation = \?/);
+  assert.match(db.wywolania[0].sql, /lease_token = \?/);
+  assert.match(db.wywolania[0].sql, /lease_expires_at_ms > \?/);
+  assert.match(db.wywolania[0].sql, /status IN/);
+  assert.deepEqual(db.wywolania[0].args, [
+    69000, 9000, '12345', 12, 4, 'abcdefghijklmnopqrstuvwx123456', 9000,
+  ]);
+});
+
+test('heartbeat odrzuca utracony lease i waliduje zakres odnowienia przed SQL', async () => {
+  const db = utworzFakeD1({ zmiany: 0 });
+  const repo = utworzRepozytoriumD1(db);
+  assert.equal(await repo.odnowLeaseZadaniaRoli({
+    broadcasterId: '12345', id: 12, generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456', teraz: 9000,
+  }), false);
+  await assert.rejects(repo.odnowLeaseZadaniaRoli({
+    broadcasterId: '12345', id: 12, generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456', leaseMs: 121_000, teraz: 9000,
+  }), /Nieprawidłowe dane odnowienia lease/);
+  assert.equal(db.wywolania.length, 1);
+});
+
+test('wynik zadania roli jest ograniczony do kanału i wymaga ID kanału', async () => {
+  const db = utworzFakeD1({ zmiany: 1 });
+  const repo = utworzRepozytoriumD1(db);
+  await assert.rejects(() => repo.zakonczZadanieRoli({
+    id: 12, generation: 4, leaseToken: 'abcdefghijklmnopqrstuvwx123456', status: 'revoked', teraz: 9000,
+  }), TypeError);
+  assert.equal(db.wywolania.length, 0);
+  await repo.zakonczZadanieRoli({
+    broadcasterId: '123456789', id: 12, generation: 4,
+    leaseToken: 'abcdefghijklmnopqrstuvwx123456', status: 'revoked', teraz: 9000,
+  });
+  const [audyt, aktualizacja] = db.wywolania[0].polecenia;
+  for (const polecenie of [audyt, aktualizacja]) {
+    assert.match(polecenie.sql, /broadcaster_id = \? AND id = \? AND operation_generation = \?/);
+    assert.ok(polecenie.args.includes('123456789'));
+  }
 });
