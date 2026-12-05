@@ -11,10 +11,26 @@ const {
 } = require('discord.js');
 const { createRoleSyncRunner } = require('./role-sync-runner.cjs');
 const { CommandCooldowns } = require('./command-cooldowns.cjs');
+const { actorCanConfigureRole, hasUnsafeSubscriberRolePermissions } = require('./discord-role-policy.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
 const SYNC_INTERVAL_MS = 10 * 60 * 1000;
 const USERNAME_RE = /^[a-zA-Z0-9_-]{1,25}$/;
+const UNSAFE_SUBSCRIBER_ROLE_PERMISSIONS = [
+  PermissionFlagsBits.Administrator,
+  PermissionFlagsBits.ManageGuild,
+  PermissionFlagsBits.ManageRoles,
+  PermissionFlagsBits.ManageChannels,
+  PermissionFlagsBits.ManageWebhooks,
+  PermissionFlagsBits.KickMembers,
+  PermissionFlagsBits.BanMembers,
+  PermissionFlagsBits.ModerateMembers,
+  PermissionFlagsBits.ManageMessages,
+  PermissionFlagsBits.ManageNicknames,
+  PermissionFlagsBits.ManageEvents,
+  PermissionFlagsBits.ManageThreads,
+  PermissionFlagsBits.ViewAuditLog,
+];
 
 const commandCooldowns = new CommandCooldowns({
   'sprawdz-suba': 5_000,
@@ -133,6 +149,7 @@ const syncRoles = createRoleSyncRunner({
   workerRequest,
   checkSub,
   manageRolesPermission: PermissionFlagsBits.ManageRoles,
+  unsafeRolePermissions: UNSAFE_SUBSCRIBER_ROLE_PERMISSIONS,
 });
 
 client.on('interactionCreate', async interaction => {
@@ -234,13 +251,31 @@ Link wygaśnie po 10 minutach. Nick wpisany ręcznie nie wystarczy do uzyskania 
       if (!interaction.inGuild() || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageRoles)) {
         await interaction.reply({ content: 'Ta komenda wymaga uprawnienia Zarządzanie rolami.', ephemeral: true }); return;
       }
-      const role = interaction.options.getRole('rola', true);
-      const botMember = await interaction.guild.members.fetchMe();
+      const selectedRole = interaction.options.getRole('rola', true);
+      const [role, actorMember, botMember] = await Promise.all([
+        interaction.guild.roles.fetch(selectedRole.id),
+        interaction.guild.members.fetch(interaction.user.id),
+        interaction.guild.members.fetchMe(),
+      ]);
+      if (!role) {
+        await interaction.reply({ content: 'Wybrana rola już nie istnieje. Wybierz ją ponownie.', ephemeral: true }); return;
+      }
       if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
         await interaction.reply({ content: 'Bot nie ma uprawnienia Zarządzanie rolami na tym serwerze.', ephemeral: true }); return;
       }
-      if (role.managed || role.position >= botMember.roles.highest.position) {
-        await interaction.reply({ content: 'Nie mogę zarządzać tą rolą. Wybierz rolę niezarządzaną i niższą od najwyższej roli bota.', ephemeral: true }); return;
+      if (role.id === interaction.guildId || role.managed || role.position >= botMember.roles.highest.position) {
+        await interaction.reply({ content: 'Nie mogę zarządzać tą rolą. Wybierz rolę zwykłą, niezarządzaną i niższą od najwyższej roli bota.', ephemeral: true }); return;
+      }
+      if (!actorCanConfigureRole({
+        actorId: interaction.user.id,
+        guildOwnerId: interaction.guild.ownerId,
+        rolePosition: role.position,
+        actorHighestRolePosition: actorMember.roles.highest.position,
+      })) {
+        await interaction.reply({ content: 'Nie możesz konfigurować roli znajdującej się na równi lub wyżej od Twojej najwyższej roli.', ephemeral: true }); return;
+      }
+      if (hasUnsafeSubscriberRolePermissions(role, UNSAFE_SUBSCRIBER_ROLE_PERMISSIONS)) {
+        await interaction.reply({ content: 'Ta rola zawiera uprawnienia administracyjne lub moderacyjne. Wybierz rolę przeznaczoną wyłącznie dla subskrybentów.', ephemeral: true }); return;
       }
       try {
         await workerRequest('/api/guild-config/role', {
