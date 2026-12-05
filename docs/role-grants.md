@@ -43,7 +43,7 @@ Tabela nie przechowuje tokenów OAuth, sekretów ani nicków jako identyfikatora
 
 - /config-rola wymaga Manage Roles, sprawdza pozycję roli względem najwyższej roli bota i zapisuje konfigurację dla bieżącego serwera przez POST /api/guild-config/role.
 - Konfiguracja D1 jest kluczem (broadcaster_id, guild_id). Bot może obsługiwać wiele serwerów; tryb legacy KV nadal obsługuje jeden serwer.
-- /odlacz-konto pokazuje prywatne potwierdzenie. Tylko użytkownik, który wywołał komendę, może kliknąć przycisk. Po potwierdzeniu bot wysyła własny Discord User ID do POST /api/link/unlink.
+- `/odlacz-konto` pokazuje prywatne potwierdzenie. Tylko użytkownik, który wywołał komendę, może kliknąć przycisk. Po potwierdzeniu bot wysyła `actor_id` i `discord_id`; Worker wymaga poprawnych identyfikatorów Discord i odrzuca żądanie, jeśli nie są identyczne. To endpoint samoobsługowy, nie administracyjne odłączanie cudzych kont.
 - Worker wymaga BOT_API_SECRET, waliduje ID i wykonuje jedną transakcję D1: zapisuje pending_revoke, usuwa account_links i dodaje account.unlinked do audit_log. Sukces endpointu oznacza zapis trwałej intencji, a nie potwierdzenie, że Discord już odebrał rolę.
 - Nie kasuj wiersza role_grants po unlinku. revoked_at_ms jest ustawiany dopiero po świeżym potwierdzeniu braku roli w Discord REST.
 
@@ -101,3 +101,10 @@ Nie umieszczaj tokenów OAuth, BOT_API_SECRET, pełnych nagłówków autoryzacji
 3. Zachowaj eksport role_grants i audit_log razem z kopią D1.
 4. Przywróć poprzednią wersję aplikacji tylko z wyłączoną synchronizacją ról. Stary synchronizator nie może dostać szansy na nadanie roli według nieaktualnego modelu.
 5. Nie usuwaj migracji 0009 ani tabeli role_grants, dopóki wszystkie wymagane revoke nie są potwierdzone. Odtworzenie backupu sprzed revoke może ponownie osierocić role.
+
+## Granica zaufania autoryzacji Discord
+
+- Discord Gateway jest źródłem uwierzytelnionych interakcji dla procesu bota. Bot sprawdza `interaction.memberPermissions` przed obsługą `/config-rola` i `/sprawdz-teraz`.
+- `/config-rola` dodatkowo sprawdza, czy sam bot ma `ManageRoles`, zanim zapisze konfigurację; synchronizator ponawia kontrolę uprawnienia i hierarchii przed każdą mutacją.
+- Worker autoryzuje wywołania bota przez `BOT_API_SECRET`. `actor_id` w `/api/guild-config/role` jest zaufaną deklaracją procesu bota używaną do audytu i limitowania, a nie samodzielnym dowodem uprawnień Discord.
+- `BOT_API_SECRET` musi pozostać wyłącznie w procesie bota i Workerze. Nie wolno umieszczać go w przeglądarce, frontendzie ani aplikacji użytkownika.
