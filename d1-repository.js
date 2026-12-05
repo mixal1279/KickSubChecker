@@ -494,6 +494,7 @@ export function utworzRepozytoriumD1(db) {
     },
 
     async przejmijZadanieRoli({ id, generation, leaseToken, leaseMs = 60_000, teraz = Date.now() }) {
+      const kanal = wymagajId(broadcasterId, 'ID kanału Kick');
       const rowId = Number(id);
       const gen = Number(generation);
       const lease = String(leaseToken || '');
@@ -537,7 +538,7 @@ export function utworzRepozytoriumD1(db) {
       return Number(wynik.meta?.changes || 0) === 1;
     },
 
-    async odnowLeaseZadaniaRoli({ id, generation, leaseToken, leaseMs = 60_000, teraz = Date.now() }) {
+    async odnowLeaseZadaniaRoli({ broadcasterId, id, generation, leaseToken, leaseMs = 60_000, teraz = Date.now() }) {
       const rowId = Number(id);
       const gen = Number(generation);
       const lease = String(leaseToken || '');
@@ -552,10 +553,10 @@ export function utworzRepozytoriumD1(db) {
       const wynik = await db.prepare(`
         UPDATE role_grants
         SET lease_expires_at_ms = ?, updated_at_ms = ?
-        WHERE id = ? AND operation_generation = ? AND lease_token = ?
+        WHERE broadcaster_id = ? AND id = ? AND operation_generation = ? AND lease_token = ?
           AND lease_expires_at_ms > ?
           AND status IN ('pending_grant', 'pending_revoke', 'retry')
-      `).bind(now + duration, now, rowId, gen, lease, now).run();
+      `).bind(now + duration, now, kanal, rowId, gen, lease, now).run();
       sprawdzWynik(wynik, 'Odnowienie lease zadania roli');
       return Number(wynik.meta?.changes || 0) === 1;
     },
