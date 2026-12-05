@@ -32,7 +32,7 @@ Przed rozpoczęciem jakiejkolwiek operacji produkcyjnej osoba wykonująca cutove
 - [ ] `MIGRATION_WRITE_FREEZE` ma dokładnie wartość `false` przed rozpoczęciem freeze. Nie pozostawiać nieznanej wartości.
 - [ ] Sekrety `BOT_API_SECRET` i `ADMIN_API_SECRET` istnieją, są różne i nie są ujawniane w logach ani konfiguracji bota.
 - [ ] Token właściciela w SQLite Durable Object jest dostępny. Dry-run wymaga ważnego access tokena; nie odświeża go w trybie dry-run.
-- [ ] Baza staging D1 ma zastosowane migracje `0001`–`0009` we właściwej kolejności; dla produkcji wymagany jest osobny zatwierdzony plan migracji i potwierdzenie schematu. Repozytorium nie ma automatycznego rejestru zastosowanych migracji — trzeba potwierdzić stan schematu, a nie polegać na samym pliku konfiguracyjnym.
+- [ ] Dedykowana baza `kick-sub-checker-test` używana przez zdalne testy CI ma zastosowane migracje `0001`–`0009` we właściwej kolejności. Nie ma środowiska staging i nie będzie wykonywany test stagingowy. Dla produkcji wymagane jest osobne, zatwierdzone okno migracji oraz odczytowe potwierdzenie schematu `0001`–`0009`; obecnie produkcyjnie zastosowano `0001`–`0007`, a `0008` i `0009` pozostają do zastosowania. Repozytorium nie ma automatycznego rejestru zastosowanych migracji — trzeba potwierdzić stan schematu, a nie polegać na samym pliku konfiguracyjnym.
 - [ ] Istnieje zweryfikowany backup D1 wykonany przed importem. Zachowano identyfikator/znacznik czasu backupu i potwierdzono, że można go odtworzyć.
 - [ ] Zachowano istniejący namespace KV. Nie tworzyć nowego namespace, nie podmieniać jego ID i nie usuwać starego KV.
 - [ ] Ustalono okno serwisowe i osobę decyzyjną, która może przerwać operację.
