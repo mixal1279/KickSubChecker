@@ -86,12 +86,13 @@ Runner generuje tymczasową parę kluczy RSA, podpisuje testowe żądania i uruc
 
 ## Backend v2: Cloudflare D1 bez ponownego OAuth
 
-Backend v2 przechowuje powiązania, subskrypcje i webhooki w D1, a autorytatywne tokeny właściciela w SQLite Durable Object. Przy pierwszym użyciu Worker atomowo importuje istniejący zapis `ljay:tokens` z KV, więc **samo przełączenie magazynu tokenów nie wymaga ponownej autoryzacji Kick**. KV pozostaje kopią legacy tylko do jednorazowego importu; rotacja tokenów nie zapisuje już do eventual-consistent KV.
+Backend v2 przechowuje powiązania, subskrypcje i webhooki w D1, a autorytatywne tokeny właściciela, stany OAuth PKCE, jednorazowe linki i blokady w SQLite Durable Object. Przy pierwszym użyciu Worker atomowo importuje istniejący zapis `ljay:tokens` z KV, więc **samo przełączenie magazynu tokenów nie wymaga ponownej autoryzacji Kick**. KV pozostaje potrzebne dla cache klucza publicznego, konfiguracji i kontrolowanego importu legacy; rotacja tokenów nie zapisuje już do eventual-consistent KV.
 
 Szczegółowa, bezpieczna procedura znajduje się w [docs/backend-v2-migration.md](docs/backend-v2-migration.md). Najważniejsze:
-- skonfiguruj binding D1 (`DB`) i zastosuj migracje `0001` → `0002` → `0003` → `0004` → `0005` → `0006` → `0007` → `0008`; migracja `0008` dodaje jawne `legacy_unknown` dla rekordów bez wiarygodnego źródła.
+- skonfiguruj binding D1 (`DB`) i zastosuj migracje `0001` → `0002` → `0003` → `0004` → `0005` → `0006` → `0007` → `0008` → `0009`; migracja `0008` dodaje jawne `legacy_unknown` dla rekordów bez wiarygodnego źródła, a `0009` trwały rejestr nadań/odebrań ról Discord.
 - instalacja obsługuje jeden kanał Kick i jeden serwer Discord;
 - rozpocznij od osobnego wdrożenia przygotowawczego opisanego w runbooku: `D1_ENABLED = "false"`, `MIGRATION_WRITE_FREEZE = "false"`, komplet zweryfikowanych bindingów KV/D1/DO i migracja klasy Durable Object `v1`; to wdrożenie nie przełącza danych;
+- przed wdrożeniem przygotowawczym zweryfikuj, że mapa `kick:webhook:subscription_ids` istnieje i odpowiada aktywnym rejestracjom Kick; jeśli jej brakuje, zaplanuj świadomy bootstrap i zakończ ponowną rejestrację webhooków w 12-godzinnym oknie ochronnym, zanim wygaśnie;
 - po wdrożeniu przygotowawczym odczekaj co najmniej 10 minut od utworzenia ostatniego linku OAuth przez poprzednią wersję albo unieważnij te linki i wygeneruj ponownie; stare jednorazowe stany OAuth nie są automatycznie przenoszone do DO;
 - dopiero potem, w uzgodnionym oknie serwisowym, włącz `MIGRATION_WRITE_FREEZE = "true"`, wyłącz gradual deployments i potwierdź, że stare wersje Workera nie obsługują już ruchu;
 - odczekaj co najmniej 2 minuty po potwierdzeniu wycofania starych wersji; sam czas nie zastępuje weryfikacji;
@@ -100,4 +101,4 @@ Szczegółowa, bezpieczna procedura znajduje się w [docs/backend-v2-migration.m
 - dopiero po pełnej weryfikacji i osobnej zgodzie wykonaj kontrolowane przełączenie `D1_ENABLED = "true"` oraz `MIGRATION_WRITE_FREEZE = "false"`;
 - szczegółowa procedura i warunki GO/NO-GO: [docs/cutover-runbook.md](docs/cutover-runbook.md).
 
-Nie usuwaj KV po przełączeniu — nadal przechowuje stan PKCE, jednorazowe linki i cache klucza publicznego. Tokeny właściciela są zapisywane w SQLite Durable Object. Endpoint migracyjny wymaga osobnego `ADMIN_API_SECRET`. Nie udostępniaj go botowi Discord ani nie używaj ponownie `BOT_API_SECRET`.
+Nie usuwaj KV po przełączeniu — nadal przechowuje cache klucza publicznego, konfigurację i dane źródłowe potrzebne do kontrolowanego importu. Stany OAuth PKCE, jednorazowe linki, blokady i tokeny właściciela są zapisywane w SQLite Durable Object. Endpoint migracyjny wymaga osobnego `ADMIN_API_SECRET`. Nie udostępniaj go botowi Discord ani nie używaj ponownie `BOT_API_SECRET`.
